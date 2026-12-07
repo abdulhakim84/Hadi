@@ -11,6 +11,13 @@
 
 #define TAG "OtaUpload"
 
+static WifiOtaProgressCb s_progress_cb = nullptr;
+void WifiOtaSetProgressCallback(WifiOtaProgressCb cb) { s_progress_cb = cb; }
+static void Report(int percent, const char* msg) {
+    ESP_LOGI(TAG, "%s (%d%%)", msg, percent);
+    if (s_progress_cb) s_progress_cb(percent, msg);
+}
+
 esp_err_t WifiOtaUploadHandler(httpd_req_t *req) {
     const esp_partition_t* update_partition = esp_ota_get_next_update_partition(NULL);
     if (update_partition == NULL) {
@@ -34,6 +41,8 @@ esp_err_t WifiOtaUploadHandler(httpd_req_t *req) {
     size_t remaining = req->content_len;
     size_t total = 0;
     ESP_LOGI(TAG, "Mulai OTA ke %s (%u byte)", update_partition->label, (unsigned)remaining);
+    Report(0, "Menerima firmware");
+    int last_report = 0;
 
     while (remaining > 0) {
         int n = httpd_req_recv(req, buf, MIN(remaining, kBufSize));
@@ -41,6 +50,7 @@ esp_err_t WifiOtaUploadHandler(httpd_req_t *req) {
         if (n <= 0) {
             if (begun) esp_ota_abort(handle);
             free(buf);
+            Report(-1, "Upload terputus");
             httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload terputus");
             return ESP_FAIL;
         }
@@ -68,12 +78,19 @@ esp_err_t WifiOtaUploadHandler(httpd_req_t *req) {
         }
         remaining -= n;
         total += n;
+        int pct = (int)((uint64_t)total * 100 / req->content_len);
+        if (pct >= last_report + 10) {
+            last_report = pct - pct % 10;
+            Report(pct, "Menulis firmware");
+        }
     }
+    Report(100, "Validasi firmware");
     free(buf);
 
     esp_err_t err = esp_ota_end(handle);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_end gagal: %s", esp_err_to_name(err));
+        Report(-1, "Update gagal");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
                             err == ESP_ERR_OTA_VALIDATE_FAILED ? "File firmware rusak / tidak valid" : "Gagal validasi firmware");
         return ESP_FAIL;
@@ -85,6 +102,7 @@ esp_err_t WifiOtaUploadHandler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
+    Report(100, "Berhasil, restart");
     ESP_LOGI(TAG, "OTA berhasil (%u byte), restart...", (unsigned)total);
     httpd_resp_set_hdr(req, "Connection", "close");
     httpd_resp_sendstr(req, "OK");
