@@ -4,12 +4,17 @@
 #include <esp_ota_ops.h>
 #include <esp_app_format.h>
 #include <esp_system.h>
+#include <esp_wifi.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <sys/param.h>
 #include <cstdlib>
 
 #define TAG "OtaUpload"
+
+static std::atomic<bool> s_in_progress{false};
+bool WifiOtaInProgress() { return s_in_progress.load(); }
 
 static WifiOtaProgressCb s_progress_cb = nullptr;
 void WifiOtaSetProgressCallback(WifiOtaProgressCb cb) { s_progress_cb = cb; }
@@ -28,6 +33,13 @@ esp_err_t WifiOtaUploadHandler(httpd_req_t *req) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Ukuran file tidak valid / terlalu besar");
         return ESP_FAIL;
     }
+
+    // Jeda scan WiFi berkala (mode AP): scan membuat radio pindah channel sehingga
+    // koneksi HP putus/macet di tengah upload.
+    struct ScanPauseGuard {
+        ScanPauseGuard() { s_in_progress = true; esp_wifi_scan_stop(); }
+        ~ScanPauseGuard() { s_in_progress = false; }
+    } scan_pause_guard;
 
     constexpr size_t kBufSize = 4096;
     char* buf = (char*)malloc(kBufSize);

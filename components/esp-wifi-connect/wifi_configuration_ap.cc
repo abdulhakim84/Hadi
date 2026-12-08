@@ -101,7 +101,10 @@ void WifiConfigurationAp::Start()
     esp_timer_create_args_t timer_args = {
         .callback = [](void* arg) {
             auto* self = static_cast<WifiConfigurationAp*>(arg);
-            if (!self->is_connecting_) {
+            if (WifiOtaInProgress()) {
+                // Sedang upload firmware: tunda scan agar koneksi tidak putus
+                esp_timer_start_once(self->scan_timer_, 10 * 1000000);
+            } else if (!self->is_connecting_) {
                 esp_wifi_scan_start(nullptr, false);
             }
         },
