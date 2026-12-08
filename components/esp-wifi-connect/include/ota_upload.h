@@ -9,3 +9,6 @@ esp_err_t WifiOtaUploadHandler(httpd_req_t *req);
 // percent: 0-100, atau -1 jika gagal. msg: teks singkat.
 typedef void (*WifiOtaProgressCb)(int percent, const char* msg);
 void WifiOtaSetProgressCallback(WifiOtaProgressCb cb);
+
+// true selama upload firmware berlangsung (dipakai untuk menjeda scan WiFi di mode AP)
+bool WifiOtaInProgress();
