@@ -1,4 +1,5 @@
 #include "application.h"
+#include "ota_upload.h"
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -256,6 +257,16 @@ void Application::Initialize() {
     // Firmware sudah berhasil boot: tandai valid supaya tidak di-rollback
     // (penting untuk firmware hasil upload web OTA; rollback aktif di sdkconfig)
     Ota().MarkCurrentVersionValid();
+
+    // Tampilkan progres web OTA di layar
+    WifiOtaSetProgressCallback([](int percent, const char* msg) {
+        auto display = Board::GetInstance().GetDisplay();
+        char buf[48];
+        if (percent >= 0) snprintf(buf, sizeof(buf), "%s %d%%", msg, percent);
+        else snprintf(buf, sizeof(buf), "%s", msg);
+        display->SetStatus("Update FW");
+        display->SetChatMessage("system", buf);
+    });
     setup_steering();
     BleReceiver::Init();
     // Setup the display
