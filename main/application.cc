@@ -258,14 +258,30 @@ void Application::Initialize() {
     // (penting untuk firmware hasil upload web OTA; rollback aktif di sdkconfig)
     Ota().MarkCurrentVersionValid();
 
-    // Tampilkan progres web OTA di layar
+    // Tampilan + suara saat web OTA berlangsung
     WifiOtaSetProgressCallback([](int percent, const char* msg) {
+        auto& app = Application::GetInstance();
         auto display = Board::GetInstance().GetDisplay();
-        char buf[48];
-        if (percent >= 0) snprintf(buf, sizeof(buf), "%s %d%%", msg, percent);
-        else snprintf(buf, sizeof(buf), "%s", msg);
-        display->SetStatus("Update FW");
-        display->SetChatMessage("system", buf);
+        auto* oled = dynamic_cast<OledDisplay*>(display);
+        char buf[32];
+
+        if (percent < 0) {
+            // Gagal: kembali ke wajah, bunyikan suara error
+            if (oled) oled->HideText();
+            app.Alert(Lang::Strings::ERROR, msg, "cancel", Lang::Sounds::OGG_EXCLAMATION);
+            return;
+        }
+        if (percent == 0) {
+            // Mulai: tampilkan "Updating..." dan putar suara "memperbarui sistem"
+            if (oled) oled->ShowText("Updating...");
+            app.Alert(Lang::Strings::OTA_UPGRADE, Lang::Strings::UPGRADING, "download",
+                      Lang::Sounds::OGG_UPGRADE);
+            vTaskDelay(pdMS_TO_TICKS(3000));  // beri waktu suara selesai sebelum menulis flash
+            return;
+        }
+        snprintf(buf, sizeof(buf), "Updating %d%%", percent);
+        if (oled) oled->ShowText(buf);
+        else display->SetChatMessage("system", buf);
     });
     setup_steering();
     BleReceiver::Init();
