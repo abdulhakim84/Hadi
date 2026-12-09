@@ -45,6 +45,7 @@ private:
     bool clock_active_ = false;
     uint32_t clock_until_ = 0;     // waktu (tick LVGL) jam berhenti ditampilkan
     int clock_minute_ = -2;        // menit terakhir yang ditampilkan
+    bool text_mode_ = false;       // true jika label dipakai menampilkan teks (bukan jam)
     int eye_size_ = 16;
     int idle_move_offset_x_ = 0;
     int idle_move_offset_y_ = 0;
@@ -82,6 +83,9 @@ public:
     bool SetFaceMode(const char* mode);
     // Tampilkan jam selama beberapa detik, lalu kembali ke wajah.
     void ShowClock(int seconds);
+    // Tampilkan teks di tengah layar (menggantikan wajah) sampai HideText() dipanggil.
+    void ShowText(const char* text);
+    void HideText();
 };
 
 #endif // OLED_DISPLAY_H

@@ -252,6 +252,7 @@ void OledDisplay::ShowClock(int seconds) {
     clock_until_ = lv_tick_get() + static_cast<uint32_t>(seconds) * 1000;
     clock_minute_ = -2;
     clock_active_ = true;
+    text_mode_ = false;
 
     lv_obj_add_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
@@ -263,17 +264,48 @@ void OledDisplay::ShowClock(int seconds) {
     UpdateClock();
 }
 
+// Tampilkan teks (mis. "Updating...") menggantikan wajah sampai HideText().
+void OledDisplay::ShowText(const char* text) {
+    DisplayLockGuard lock(this);
+    if (clock_label_ == nullptr) return;
+
+    text_mode_ = true;
+    clock_active_ = true;
+    clock_until_ = lv_tick_get() + 10u * 60u * 1000u;
+
+    lv_obj_add_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mouth_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mouth_arc_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(left_brow_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(right_brow_, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(clock_label_, text);
+    lv_obj_align(clock_label_, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_remove_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Kembalikan tampilan wajah (dipulihkan pada tick Update() berikutnya).
+void OledDisplay::HideText() {
+    DisplayLockGuard lock(this);
+    if (!text_mode_) return;
+    text_mode_ = false;
+    clock_until_ = lv_tick_get();
+}
+
 // Dipanggil dari Update() selama mode jam aktif.
 void OledDisplay::UpdateClock() {
     // Waktu habis: sembunyikan jam, munculkan kembali mata.
     // Mulut, alis, dan busur diatur ulang oleh ApplyEmotion() pada tick berikutnya.
     if (static_cast<int32_t>(lv_tick_get() - clock_until_) >= 0) {
         clock_active_ = false;
+        text_mode_ = false;
         lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
         return;
     }
+
+    if (text_mode_) return;  // label sedang menampilkan teks, bukan jam
 
     time_t now = time(nullptr);
     struct tm t;
