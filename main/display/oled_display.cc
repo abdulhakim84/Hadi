@@ -446,9 +446,8 @@ void OledDisplay::RedrawDesk() {
         // OLED 128x32 halaman 1: jam saja
         DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), (height_ - 21) / 2, time_buf, kTimeScale, kTimeGap);
     } else {
-        // OLED 128x32 halaman 2: tanggal + cuaca
-        if (date_buf[0]) DeskDrawText(center_x(date_buf, 1, 2), 6, date_buf, 1, 2);
-        if (weather_buf[0]) DeskDrawText(center_x(weather_buf, 1, 1), 19, weather_buf, 1, 1);
+        // OLED 128x32 halaman 2: tanggal saja (cuaca tidak ditampilkan)
+        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 2), (height_ - 21) / 2, date_buf, 2, 2, 3);
     }
 }
 
