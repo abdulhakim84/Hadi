@@ -34,9 +34,8 @@ private:
     lv_obj_t* right_brow_ = nullptr;
     lv_obj_t* mouth_arc_ = nullptr;   // mulut busur (senyum/cemberut)
     lv_obj_t* clock_label_ = nullptr; // teks jam
-    lv_obj_t* desk_time_ = nullptr;    // layar meja: jam besar
-    lv_obj_t* desk_date_ = nullptr;    // layar meja: tanggal
-    lv_obj_t* desk_weather_ = nullptr; // layar meja: cuaca
+    lv_obj_t* desk_canvas_ = nullptr;  // layar meja: kanvas (jam/tanggal/cuaca digambar sendiri)
+    lv_draw_buf_t* desk_buf_ = nullptr;
     lv_timer_t* timer_ = nullptr;
 
     // Variabel Status dan Parameter Animasi
@@ -54,14 +53,16 @@ private:
     bool desk_requested_ = false;  // diminta Application (true saat Idle)
     bool desk_visible_ = false;
     uint32_t desk_show_at_ = 0;
-    int desk_minute_ = -2;
+    int64_t desk_key_ = -2;         // detik terakhir yang digambar
     uint32_t desk_weather_ver_ = 0xFFFFFFFF;
     int desk_page_ = 0;
     uint32_t desk_page_at_ = 0;
     void UpdateDesk();
     void ShowDesk();
     void HideDesk();
-    void ApplyDeskPage();
+    void RedrawDesk();
+    int DeskDrawText(int x, int y, const char* text, int scale, int gap);
+    int DeskTextWidth(const char* text, int scale, int gap);
     void HideDeskLabelsForOverlay();
     int eye_size_ = 16;
     int idle_move_offset_x_ = 0;
