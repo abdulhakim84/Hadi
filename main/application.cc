@@ -1,5 +1,7 @@
 #include "application.h"
 #include "ota_upload.h"
+#include "weather.h"
+#include <esp_sntp.h>
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -251,8 +253,13 @@ Application::~Application() {
 
 bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
 
+// Zona waktu layar meja. WIB = UTC+7, WITA = "WITA-8", WIT = "WIT-9".
+#define DESK_TIMEZONE "WIB-7"
+
 void Application::Initialize() {
     auto& board = Board::GetInstance();
+    setenv("TZ", DESK_TIMEZONE, 1);
+    tzset();
     SetDeviceState(kDeviceStateStarting);
     // Firmware sudah berhasil boot: tandai valid supaya tidak di-rollback
     // (penting untuk firmware hasil upload web OTA; rollback aktif di sdkconfig)
@@ -351,6 +358,14 @@ void Application::Initialize() {
                 msg += data;
                 display->ShowNotification(msg.c_str(), 30000);
                 xEventGroupSetBits(event_group_, MAIN_EVENT_NETWORK_CONNECTED);
+                // Sinkron waktu (NTP) dan cuaca untuk layar meja
+                if (!esp_sntp_enabled()) {
+                    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+                    esp_sntp_setservername(0, "pool.ntp.org");
+                    esp_sntp_setservername(1, "time.google.com");
+                    esp_sntp_init();
+                }
+                Weather::GetInstance().Start();
                 // Web OTA lokal: aktif setelah terhubung ke WiFi (bukan di mode AP konfigurasi,
                 // karena port 80 dipakai server konfigurasi WiFi)
                 WebServer::GetInstance().Start();
@@ -1157,6 +1172,9 @@ void Application::HandleStateChangedEvent() {
 
     // Cek apakah display menggunakan OledDisplay, lalu update statenya
     OledDisplay* oled = dynamic_cast<OledDisplay*>(display);
+
+    // Standby = layar meja (jam/tanggal/cuaca); state lain (wake word, bicara) = wajah
+    if (oled) oled->SetDeskScreen(new_state == kDeviceStateIdle);
 
     switch (new_state) {
         case kDeviceStateUnknown:
