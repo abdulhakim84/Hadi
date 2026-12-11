@@ -338,8 +338,8 @@ void OledDisplay::HideDesk() {
 
 // Atur posisi/tampil label sesuai tinggi layar dan halaman aktif
 void OledDisplay::ApplyDeskPage() {
-    int big_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_time_, 0));
-    int small_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_date_, 0));
+    int big_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_time_, LV_PART_MAIN));
+    int small_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_date_, LV_PART_MAIN));
 
     if (height_ >= 48) {
         // Layar 128x64: tiga baris sekaligus
