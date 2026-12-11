@@ -345,7 +345,8 @@ int OledDisplay::DeskTextWidth(const char* text, int scale, int gap) {
 }
 
 // Gambar teks mulai dari x (kiri) pada y (atas). Mengembalikan lebar yang digambar.
-int OledDisplay::DeskDrawText(int x, int y, const char* text, int scale, int gap) {
+int OledDisplay::DeskDrawText(int x, int y, const char* text, int scale, int gap, int scale_y) {
+    if (scale_y <= 0) scale_y = scale;  // 0 = tinggi sama dengan lebar
     int cx = x;
     for (const char* p = text; *p; ++p) {
         const DeskGlyph* g = FindDeskGlyph(*p);
@@ -353,10 +354,10 @@ int OledDisplay::DeskDrawText(int x, int y, const char* text, int scale, int gap
         for (int r = 0; r < 7; r++) {
             for (int c = 0; c < gw; c++) {
                 if (g->rows[r][c] != '#') continue;
-                for (int dy = 0; dy < scale; dy++) {
+                for (int dy = 0; dy < scale_y; dy++) {
                     for (int dx = 0; dx < scale; dx++) {
                         int px = cx + c * scale + dx;
-                        int py = y + r * scale + dy;
+                        int py = y + r * scale_y + dy;
                         if (px < 0 || py < 0 || px >= width_ || py >= height_) continue;
                         lv_canvas_set_px(desk_canvas_, px, py, lv_color_white(), LV_OPA_COVER);
                     }
@@ -437,10 +438,10 @@ void OledDisplay::RedrawDesk() {
     };
 
     if (height_ >= 48) {
-        // OLED 128x64: jam besar, tanggal, cuaca
+        // OLED 128x64: jam besar + tanggal (cuaca tidak ditampilkan)
         DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), 11, time_buf, kTimeScale, kTimeGap);
-        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 2), 35, date_buf, 2, 2);
-        if (weather_buf[0]) DeskDrawText(center_x(weather_buf, 1, 1), 54, weather_buf, 1, 1);
+        // Tanggal: lebar skala 2 (maksimal agar muat 128 px), tinggi skala 3 (21 px)
+        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 2), 37, date_buf, 2, 2, 3);
     } else if (desk_page_ == 0) {
         // OLED 128x32 halaman 1: jam saja
         DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), (height_ - 21) / 2, time_buf, kTimeScale, kTimeGap);

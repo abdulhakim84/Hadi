@@ -61,7 +61,7 @@ private:
     void ShowDesk();
     void HideDesk();
     void RedrawDesk();
-    int DeskDrawText(int x, int y, const char* text, int scale, int gap);
+    int DeskDrawText(int x, int y, const char* text, int scale, int gap, int scale_y = 0);
     int DeskTextWidth(const char* text, int scale, int gap);
     void HideDeskLabelsForOverlay();
     int eye_size_ = 16;
