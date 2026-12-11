@@ -7,6 +7,11 @@
 #include <esp_err.h>
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
+#include "weather.h"
+
+// Layar meja muncul beberapa detik setelah kembali standby (agar wajah sempat selesai)
+#define DESK_RETURN_DELAY_MS 4000
+#define DESK_PAGE_MS 5000  // layar 128x32: ganti halaman tiap 5 detik
 
 #define TAG "OledDisplay"
 
@@ -181,6 +186,32 @@ void OledDisplay::SetupUI() {
     lv_obj_align(clock_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
 
+    // --- Layar meja: jam besar, tanggal, cuaca ---
+    const lv_font_t* big_font = &lv_font_montserrat_14;
+    const lv_font_t* small_font = &lv_font_montserrat_14;
+#if LV_FONT_MONTSERRAT_28
+    big_font = &lv_font_montserrat_28;
+#elif LV_FONT_MONTSERRAT_20
+    big_font = &lv_font_montserrat_20;
+#endif
+#if LV_FONT_MONTSERRAT_12
+    small_font = &lv_font_montserrat_12;
+#endif
+    desk_time_ = lv_label_create(container_);
+    desk_date_ = lv_label_create(container_);
+    desk_weather_ = lv_label_create(container_);
+    lv_obj_set_style_text_font(desk_time_, big_font, 0);
+    lv_obj_set_style_text_font(desk_date_, small_font, 0);
+    lv_obj_set_style_text_font(desk_weather_, small_font, 0);
+    for (lv_obj_t* l : {desk_time_, desk_date_, desk_weather_}) {
+        lv_obj_set_style_text_color(l, lv_color_white(), 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(desk_time_, "--:--");
+    lv_label_set_text(desk_date_, "");
+    lv_label_set_text(desk_weather_, "");
+
     timer_ = lv_timer_create(
         [](lv_timer_t* t) {
             auto disp = static_cast<OledDisplay*>(lv_timer_get_user_data(t));
@@ -253,6 +284,7 @@ void OledDisplay::ShowClock(int seconds) {
     clock_minute_ = -2;
     clock_active_ = true;
     text_mode_ = false;
+    HideDeskLabelsForOverlay();
 
     lv_obj_add_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
@@ -264,6 +296,124 @@ void OledDisplay::ShowClock(int seconds) {
     UpdateClock();
 }
 
+// ===== Layar meja =====
+void OledDisplay::SetDeskScreen(bool on) {
+    DisplayLockGuard lock(this);
+    desk_requested_ = on;
+    if (on) desk_show_at_ = lv_tick_get() + DESK_RETURN_DELAY_MS;
+}
+
+// Dipakai ShowClock/ShowText agar label layar meja tidak menumpuk
+void OledDisplay::HideDeskLabelsForOverlay() {
+    if (!desk_visible_) return;
+    lv_obj_add_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+    desk_visible_ = false;
+}
+
+void OledDisplay::ShowDesk() {
+    lv_obj_add_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mouth_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mouth_arc_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(left_brow_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(right_brow_, LV_OBJ_FLAG_HIDDEN);
+    desk_visible_ = true;
+    desk_minute_ = -2;
+    desk_weather_ver_ = 0xFFFFFFFF;
+    desk_page_ = 0;
+    desk_page_at_ = lv_tick_get();
+    ApplyDeskPage();
+}
+
+void OledDisplay::HideDesk() {
+    lv_obj_add_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
+    desk_visible_ = false;
+}
+
+// Atur posisi/tampil label sesuai tinggi layar dan halaman aktif
+void OledDisplay::ApplyDeskPage() {
+    int big_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_time_, 0));
+    int small_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_date_, 0));
+
+    if (height_ >= 48) {
+        // Layar 128x64: tiga baris sekaligus
+        lv_obj_align(desk_time_, LV_ALIGN_TOP_MID, 0, 0);
+        lv_obj_align(desk_date_, LV_ALIGN_TOP_MID, 0, big_h + 1);
+        lv_obj_align(desk_weather_, LV_ALIGN_TOP_MID, 0, big_h + 1 + small_h);
+        lv_obj_remove_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+    } else if (desk_page_ == 0) {
+        // Layar 128x32 halaman 1: hanya jam
+        lv_obj_align(desk_time_, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_remove_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        // Layar 128x32 halaman 2: tanggal + cuaca
+        lv_obj_add_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(desk_date_, LV_ALIGN_TOP_MID, 0, 1);
+        lv_obj_align(desk_weather_, LV_ALIGN_TOP_MID, 0, 1 + small_h + 1);
+        lv_obj_remove_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void OledDisplay::UpdateDesk() {
+    bool want = desk_requested_ &&
+                static_cast<int32_t>(lv_tick_get() - desk_show_at_) >= 0;
+    if (!want) {
+        if (desk_visible_) HideDesk();
+        return;
+    }
+    if (!desk_visible_) ShowDesk();
+
+    // Ganti halaman (hanya layar pendek)
+    if (height_ < 48 && static_cast<int32_t>(lv_tick_get() - desk_page_at_) >= DESK_PAGE_MS) {
+        desk_page_ = 1 - desk_page_;
+        desk_page_at_ = lv_tick_get();
+        ApplyDeskPage();
+    }
+
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    bool valid = (t.tm_year + 1900 >= 2024);
+    int minute_key = valid ? (t.tm_hour * 60 + t.tm_min + t.tm_yday * 1440) : -1;
+    uint32_t wv = Weather::GetInstance().Version();
+    if (minute_key == desk_minute_ && wv == desk_weather_ver_) return;
+    desk_minute_ = minute_key;
+    desk_weather_ver_ = wv;
+
+    static const char* kDays[] = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
+    static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+                                    "Jul", "Agu", "Sep", "Okt", "Nov", "Des"};
+    char buf[40];
+    if (valid) {
+        snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+        lv_label_set_text(desk_time_, buf);
+        snprintf(buf, sizeof(buf), "%s, %d %s %d", kDays[t.tm_wday], t.tm_mday,
+                 kMonths[t.tm_mon], t.tm_year + 1900);
+        lv_label_set_text(desk_date_, buf);
+    } else {
+        lv_label_set_text(desk_time_, "--:--");
+        lv_label_set_text(desk_date_, "");
+    }
+    auto& w = Weather::GetInstance();
+    if (w.IsValid()) {
+        snprintf(buf, sizeof(buf), "%dC %s", w.TemperatureC(), w.Description());
+        lv_label_set_text(desk_weather_, buf);
+    } else {
+        lv_label_set_text(desk_weather_, "");
+    }
+}
+
 // Tampilkan teks (mis. "Updating...") menggantikan wajah sampai HideText().
 void OledDisplay::ShowText(const char* text) {
     DisplayLockGuard lock(this);
@@ -272,6 +422,7 @@ void OledDisplay::ShowText(const char* text) {
     text_mode_ = true;
     clock_active_ = true;
     clock_until_ = lv_tick_get() + 10u * 60u * 1000u;
+    HideDeskLabelsForOverlay();
 
     lv_obj_add_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
@@ -497,6 +648,9 @@ void OledDisplay::Update() {
         UpdateClock();
         return;
     }
+
+    UpdateDesk();
+    if (desk_visible_) return;  // layar meja aktif: lewati animasi wajah
 
     if (blink_phase_ == 0) {
         if (rand() % 80 == 0) {

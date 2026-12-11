@@ -34,6 +34,9 @@ private:
     lv_obj_t* right_brow_ = nullptr;
     lv_obj_t* mouth_arc_ = nullptr;   // mulut busur (senyum/cemberut)
     lv_obj_t* clock_label_ = nullptr; // teks jam
+    lv_obj_t* desk_time_ = nullptr;    // layar meja: jam besar
+    lv_obj_t* desk_date_ = nullptr;    // layar meja: tanggal
+    lv_obj_t* desk_weather_ = nullptr; // layar meja: cuaca
     lv_timer_t* timer_ = nullptr;
 
     // Variabel Status dan Parameter Animasi
@@ -46,6 +49,20 @@ private:
     uint32_t clock_until_ = 0;     // waktu (tick LVGL) jam berhenti ditampilkan
     int clock_minute_ = -2;        // menit terakhir yang ditampilkan
     bool text_mode_ = false;       // true jika label dipakai menampilkan teks (bukan jam)
+
+    // Layar meja (jam/tanggal/cuaca saat standby)
+    bool desk_requested_ = false;  // diminta Application (true saat Idle)
+    bool desk_visible_ = false;
+    uint32_t desk_show_at_ = 0;
+    int desk_minute_ = -2;
+    uint32_t desk_weather_ver_ = 0xFFFFFFFF;
+    int desk_page_ = 0;
+    uint32_t desk_page_at_ = 0;
+    void UpdateDesk();
+    void ShowDesk();
+    void HideDesk();
+    void ApplyDeskPage();
+    void HideDeskLabelsForOverlay();
     int eye_size_ = 16;
     int idle_move_offset_x_ = 0;
     int idle_move_offset_y_ = 0;
@@ -85,6 +102,8 @@ public:
     void ShowClock(int seconds);
     // Tampilkan teks di tengah layar (menggantikan wajah) sampai HideText() dipanggil.
     void ShowText(const char* text);
+    // Layar meja: true saat standby (jam+tanggal+cuaca), false saat wajah dibutuhkan.
+    void SetDeskScreen(bool on);
     void HideText();
 };
 
