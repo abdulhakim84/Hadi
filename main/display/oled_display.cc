@@ -186,31 +186,15 @@ void OledDisplay::SetupUI() {
     lv_obj_align(clock_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
 
-    // --- Layar meja: jam besar, tanggal, cuaca ---
-    const lv_font_t* big_font = &lv_font_montserrat_14;
-    const lv_font_t* small_font = &lv_font_montserrat_14;
-#if LV_FONT_MONTSERRAT_28
-    big_font = &lv_font_montserrat_28;
-#elif LV_FONT_MONTSERRAT_20
-    big_font = &lv_font_montserrat_20;
-#endif
-#if LV_FONT_MONTSERRAT_12
-    small_font = &lv_font_montserrat_12;
-#endif
-    desk_time_ = lv_label_create(container_);
-    desk_date_ = lv_label_create(container_);
-    desk_weather_ = lv_label_create(container_);
-    lv_obj_set_style_text_font(desk_time_, big_font, 0);
-    lv_obj_set_style_text_font(desk_date_, small_font, 0);
-    lv_obj_set_style_text_font(desk_weather_, small_font, 0);
-    for (lv_obj_t* l : {desk_time_, desk_date_, desk_weather_}) {
-        lv_obj_set_style_text_color(l, lv_color_white(), 0);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+    // --- Layar meja: kanvas penuh, digambar dengan font piksel 5x7 sendiri ---
+    desk_buf_ = lv_draw_buf_create(width_, height_, LV_COLOR_FORMAT_RGB565, 0);
+    if (desk_buf_ != nullptr) {
+        desk_canvas_ = lv_canvas_create(container_);
+        lv_canvas_set_draw_buf(desk_canvas_, desk_buf_);
+        lv_canvas_fill_bg(desk_canvas_, lv_color_black(), LV_OPA_COVER);
+        lv_obj_set_pos(desk_canvas_, 0, 0);
+        lv_obj_add_flag(desk_canvas_, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_label_set_text(desk_time_, "--:--");
-    lv_label_set_text(desk_date_, "");
-    lv_label_set_text(desk_weather_, "");
 
     timer_ = lv_timer_create(
         [](lv_timer_t* t) {
@@ -297,19 +281,104 @@ void OledDisplay::ShowClock(int seconds) {
 }
 
 // ===== Layar meja =====
+// Font piksel 5x7 ('#' = piksel menyala). Jam digambar skala 3x (15x21 px).
+struct DeskGlyph {
+    char ch;
+    const char* rows[7];
+};
+static const DeskGlyph kDeskGlyphs[] = {
+    {'0', {".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."}},
+    {'1', {"..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."}},
+    {'2', {".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"}},
+    {'3', {".###.", "#...#", "....#", "..##.", "....#", "#...#", ".###."}},
+    {'4', {"...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."}},
+    {'5', {"#####", "#....", "####.", "....#", "....#", "#...#", ".###."}},
+    {'6', {".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."}},
+    {'7', {"#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."}},
+    {'8', {".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."}},
+    {'9', {".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."}},
+    {':', {".", ".", "#", ".", "#", ".", "."}},
+    {'-', {"...", "...", "...", "###", "...", "...", "..."}},
+    {' ', {"...", "...", "...", "...", "...", "...", "..."}},
+    {'@', {".##..", "#..#.", ".##..", ".....", ".....", ".....", "....."}},
+    {'D', {"####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."}},
+    {'F', {"#####", "#....", "#....", "####.", "#....", "#....", "#...."}},
+    {'O', {".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."}},
+    {'V', {"#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."}},
+    {',', {"..", "..", "..", "..", ".#", ".#", "#."}},
+    {'A', {".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"}},
+    {'B', {"####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."}},
+    {'C', {".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."}},
+    {'E', {"#####", "#....", "#....", "####.", "#....", "#....", "#####"}},
+    {'G', {".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."}},
+    {'H', {"#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"}},
+    {'I', {".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."}},
+    {'J', {"..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."}},
+    {'K', {"#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"}},
+    {'L', {"#....", "#....", "#....", "#....", "#....", "#....", "#####"}},
+    {'M', {"#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"}},
+    {'N', {"#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"}},
+    {'P', {"####.", "#...#", "#...#", "####.", "#....", "#....", "#...."}},
+    {'R', {"####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"}},
+    {'S', {".####", "#....", "#....", ".###.", "....#", "....#", "####."}},
+    {'T', {"#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."}},
+    {'U', {"#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."}},
+    {'W', {"#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"}},
+};
+
+static const DeskGlyph* FindDeskGlyph(char c) {
+    if (c >= 'a' && c <= 'z') c = c - 'a' + 'A';
+    for (const auto& g : kDeskGlyphs) {
+        if (g.ch == c) return &g;
+    }
+    return &kDeskGlyphs[0];
+}
+
+int OledDisplay::DeskTextWidth(const char* text, int scale, int gap) {
+    int w = 0;
+    int n = 0;
+    for (const char* p = text; *p; ++p, ++n) {
+        w += static_cast<int>(strlen(FindDeskGlyph(*p)->rows[0])) * scale;
+    }
+    if (n > 1) w += (n - 1) * gap;
+    return w;
+}
+
+// Gambar teks mulai dari x (kiri) pada y (atas). Mengembalikan lebar yang digambar.
+int OledDisplay::DeskDrawText(int x, int y, const char* text, int scale, int gap) {
+    int cx = x;
+    for (const char* p = text; *p; ++p) {
+        const DeskGlyph* g = FindDeskGlyph(*p);
+        int gw = static_cast<int>(strlen(g->rows[0]));
+        for (int r = 0; r < 7; r++) {
+            for (int c = 0; c < gw; c++) {
+                if (g->rows[r][c] != '#') continue;
+                for (int dy = 0; dy < scale; dy++) {
+                    for (int dx = 0; dx < scale; dx++) {
+                        int px = cx + c * scale + dx;
+                        int py = y + r * scale + dy;
+                        if (px < 0 || py < 0 || px >= width_ || py >= height_) continue;
+                        lv_canvas_set_px(desk_canvas_, px, py, lv_color_white(), LV_OPA_COVER);
+                    }
+                }
+            }
+        }
+        cx += gw * scale + gap;
+    }
+    return cx - x - gap;
+}
+
+// Dipakai ShowClock/ShowText agar kanvas layar meja tidak menumpuk
+void OledDisplay::HideDeskLabelsForOverlay() {
+    if (!desk_visible_) return;
+    if (desk_canvas_) lv_obj_add_flag(desk_canvas_, LV_OBJ_FLAG_HIDDEN);
+    desk_visible_ = false;
+}
+
 void OledDisplay::SetDeskScreen(bool on) {
     DisplayLockGuard lock(this);
     desk_requested_ = on;
     if (on) desk_show_at_ = lv_tick_get() + DESK_RETURN_DELAY_MS;
-}
-
-// Dipakai ShowClock/ShowText agar label layar meja tidak menumpuk
-void OledDisplay::HideDeskLabelsForOverlay() {
-    if (!desk_visible_) return;
-    lv_obj_add_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
-    desk_visible_ = false;
 }
 
 void OledDisplay::ShowDesk() {
@@ -320,98 +389,90 @@ void OledDisplay::ShowDesk() {
     lv_obj_add_flag(left_brow_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(right_brow_, LV_OBJ_FLAG_HIDDEN);
     desk_visible_ = true;
-    desk_minute_ = -2;
+    desk_key_ = -2;
     desk_weather_ver_ = 0xFFFFFFFF;
     desk_page_ = 0;
     desk_page_at_ = lv_tick_get();
-    ApplyDeskPage();
+    if (desk_canvas_) lv_obj_remove_flag(desk_canvas_, LV_OBJ_FLAG_HIDDEN);
 }
 
 void OledDisplay::HideDesk() {
-    lv_obj_add_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+    if (desk_canvas_) lv_obj_add_flag(desk_canvas_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
     desk_visible_ = false;
 }
 
-// Atur posisi/tampil label sesuai tinggi layar dan halaman aktif
-void OledDisplay::ApplyDeskPage() {
-    int big_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_time_, LV_PART_MAIN));
-    int small_h = lv_font_get_line_height(lv_obj_get_style_text_font(desk_date_, LV_PART_MAIN));
+// Gambar ulang seluruh layar meja (dipanggil tiap detik atau saat data berubah)
+void OledDisplay::RedrawDesk() {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    bool valid = (t.tm_year + 1900 >= 2024);
+
+    char time_buf[12];
+    char date_buf[24];
+    char weather_buf[32] = "";
+    if (valid) {
+        snprintf(time_buf, sizeof(time_buf), "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
+        static const char* kDays[] = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
+        static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+                                        "Jul", "Agu", "Sep", "Okt", "Nov", "Des"};
+        snprintf(date_buf, sizeof(date_buf), "%s, %d %s %d", kDays[t.tm_wday], t.tm_mday,
+                 kMonths[t.tm_mon], t.tm_year + 1900);
+    } else {
+        snprintf(time_buf, sizeof(time_buf), "--:--:--");
+        date_buf[0] = '\0';
+    }
+    auto& w = Weather::GetInstance();
+    if (w.IsValid()) {
+        snprintf(weather_buf, sizeof(weather_buf), "%d@C %s", w.TemperatureC(), w.Description());
+    }
+
+    lv_canvas_fill_bg(desk_canvas_, lv_color_black(), LV_OPA_COVER);
+
+    const int kTimeScale = 3, kTimeGap = 4;   // jam: 15x21 px per digit
+    auto center_x = [&](const char* txt, int scale, int gap) {
+        return (width_ - DeskTextWidth(txt, scale, gap)) / 2;
+    };
 
     if (height_ >= 48) {
-        // Layar 128x64: tiga baris sekaligus
-        lv_obj_align(desk_time_, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_align(desk_date_, LV_ALIGN_TOP_MID, 0, big_h + 1);
-        lv_obj_align(desk_weather_, LV_ALIGN_TOP_MID, 0, big_h + 1 + small_h);
-        lv_obj_remove_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+        // OLED 128x64: jam besar, tanggal, cuaca
+        DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), 11, time_buf, kTimeScale, kTimeGap);
+        if (date_buf[0]) DeskDrawText(center_x(date_buf, 1, 2), 39, date_buf, 1, 2);
+        if (weather_buf[0]) DeskDrawText(center_x(weather_buf, 1, 1), 53, weather_buf, 1, 1);
     } else if (desk_page_ == 0) {
-        // Layar 128x32 halaman 1: hanya jam
-        lv_obj_align(desk_time_, LV_ALIGN_CENTER, 0, 0);
-        lv_obj_remove_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+        // OLED 128x32 halaman 1: jam saja
+        DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), (height_ - 21) / 2, time_buf, kTimeScale, kTimeGap);
     } else {
-        // Layar 128x32 halaman 2: tanggal + cuaca
-        lv_obj_add_flag(desk_time_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_align(desk_date_, LV_ALIGN_TOP_MID, 0, 1);
-        lv_obj_align(desk_weather_, LV_ALIGN_TOP_MID, 0, 1 + small_h + 1);
-        lv_obj_remove_flag(desk_date_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(desk_weather_, LV_OBJ_FLAG_HIDDEN);
+        // OLED 128x32 halaman 2: tanggal + cuaca
+        if (date_buf[0]) DeskDrawText(center_x(date_buf, 1, 2), 6, date_buf, 1, 2);
+        if (weather_buf[0]) DeskDrawText(center_x(weather_buf, 1, 1), 19, weather_buf, 1, 1);
     }
 }
 
 void OledDisplay::UpdateDesk() {
     bool want = desk_requested_ &&
                 static_cast<int32_t>(lv_tick_get() - desk_show_at_) >= 0;
-    if (!want) {
+    if (!want || desk_canvas_ == nullptr) {
         if (desk_visible_) HideDesk();
         return;
     }
     if (!desk_visible_) ShowDesk();
 
-    // Ganti halaman (hanya layar pendek)
+    // Layar pendek: ganti halaman tiap beberapa detik
     if (height_ < 48 && static_cast<int32_t>(lv_tick_get() - desk_page_at_) >= DESK_PAGE_MS) {
         desk_page_ = 1 - desk_page_;
         desk_page_at_ = lv_tick_get();
-        ApplyDeskPage();
+        desk_key_ = -2;
     }
 
-    time_t now = time(nullptr);
-    struct tm t;
-    localtime_r(&now, &t);
-    bool valid = (t.tm_year + 1900 >= 2024);
-    int minute_key = valid ? (t.tm_hour * 60 + t.tm_min + t.tm_yday * 1440) : -1;
+    int64_t key = static_cast<int64_t>(time(nullptr));
     uint32_t wv = Weather::GetInstance().Version();
-    if (minute_key == desk_minute_ && wv == desk_weather_ver_) return;
-    desk_minute_ = minute_key;
+    if (key == desk_key_ && wv == desk_weather_ver_) return;
+    desk_key_ = key;
     desk_weather_ver_ = wv;
-
-    static const char* kDays[] = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
-    static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
-                                    "Jul", "Agu", "Sep", "Okt", "Nov", "Des"};
-    char buf[40];
-    if (valid) {
-        snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
-        lv_label_set_text(desk_time_, buf);
-        snprintf(buf, sizeof(buf), "%s, %d %s %d", kDays[t.tm_wday], t.tm_mday,
-                 kMonths[t.tm_mon], t.tm_year + 1900);
-        lv_label_set_text(desk_date_, buf);
-    } else {
-        lv_label_set_text(desk_time_, "--:--");
-        lv_label_set_text(desk_date_, "");
-    }
-    auto& w = Weather::GetInstance();
-    if (w.IsValid()) {
-        snprintf(buf, sizeof(buf), "%dC %s", w.TemperatureC(), w.Description());
-        lv_label_set_text(desk_weather_, buf);
-    } else {
-        lv_label_set_text(desk_weather_, "");
-    }
+    RedrawDesk();
 }
 
 // Tampilkan teks (mis. "Updating...") menggantikan wajah sampai HideText().
