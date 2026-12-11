@@ -20,8 +20,8 @@ jobs:
       matrix:
         include:
           - board: bread-compact-wifi
-            name: bread-compact-wifi
-            full_name: bread-compact-wifi
+            name: bread-compact-wifi-128x64
+            full_name: bread-compact-wifi-128x64
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:v6.0.2
