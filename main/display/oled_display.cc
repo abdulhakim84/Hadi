@@ -417,10 +417,8 @@ void OledDisplay::RedrawDesk() {
     if (valid) {
         snprintf(time_buf, sizeof(time_buf), "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
         static const char* kDays[] = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
-        static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
-                                        "Jul", "Agu", "Sep", "Okt", "Nov", "Des"};
-        snprintf(date_buf, sizeof(date_buf), "%s, %d %s", kDays[t.tm_wday], t.tm_mday,
-                 kMonths[t.tm_mon]);
+        snprintf(date_buf, sizeof(date_buf), "%s,%02d-%02d", kDays[t.tm_wday], t.tm_mday,
+                 t.tm_mon + 1);
     } else {
         snprintf(time_buf, sizeof(time_buf), "--:--:--");
         date_buf[0] = '\0';
@@ -441,13 +439,13 @@ void OledDisplay::RedrawDesk() {
         // OLED 128x64: jam besar + tanggal (cuaca tidak ditampilkan)
         DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), 11, time_buf, kTimeScale, kTimeGap);
         // Tanggal: lebar skala 2 (maksimal agar muat 128 px), tinggi skala 3 (21 px)
-        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 2), 37, date_buf, 2, 2, 3);
+        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 3), 40, date_buf, 2, 3, 3);
     } else if (desk_page_ == 0) {
         // OLED 128x32 halaman 1: jam saja
         DeskDrawText(center_x(time_buf, kTimeScale, kTimeGap), (height_ - 21) / 2, time_buf, kTimeScale, kTimeGap);
     } else {
         // OLED 128x32 halaman 2: tanggal saja (cuaca tidak ditampilkan)
-        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 2), (height_ - 21) / 2, date_buf, 2, 2, 3);
+        if (date_buf[0]) DeskDrawText(center_x(date_buf, 2, 3), (height_ - 21) / 2, date_buf, 2, 3, 3);
     }
 }
 
