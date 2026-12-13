@@ -17,7 +17,9 @@ enum class Emotion {
     Neutral,
     Happy,
     Sad,
-    Angry
+    Angry,
+    Sleepy,
+    Funny
 };
 
 class OledDisplay : public LvglDisplay {
@@ -51,6 +53,7 @@ private:
 
     // Layar meja (jam/tanggal/cuaca saat standby)
     bool desk_requested_ = false;  // diminta Application (true saat Idle)
+    bool desk_enabled_ = true;     // false = wajah selalu tampil (diatur dari web)
     bool desk_visible_ = false;
     uint32_t desk_show_at_ = 0;
     int64_t desk_key_ = -2;         // detik terakhir yang digambar
@@ -99,6 +102,11 @@ public:
     void SetState(FaceState state);
     // Atur ekspresi wajah dari luar (tool MCP). Return false jika nama tidak dikenal.
     bool SetFaceMode(const char* mode);
+    // Nama ekspresi yang sedang dikunci ("auto" jika mengikuti percakapan).
+    const char* FaceModeName() const;
+    // Layar standby: true = jam/tanggal, false = selalu tampilkan wajah.
+    void SetDeskEnabled(bool on);
+    bool IsDeskEnabled() const { return desk_enabled_; }
     // Tampilkan jam selama beberapa detik, lalu kembali ke wajah.
     void ShowClock(int seconds);
     // Tampilkan teks di tengah layar (menggantikan wajah) sampai HideText() dipanggil.

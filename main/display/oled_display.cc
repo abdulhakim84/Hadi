@@ -1,6 +1,7 @@
 #include "oled_display.h"
 
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 #include <stdio.h>
@@ -8,10 +9,13 @@
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
 #include "weather.h"
+#include "settings.h"
 
 // Layar meja muncul beberapa detik setelah kembali standby (agar wajah sempat selesai)
 #define DESK_RETURN_DELAY_MS 4000
 #define DESK_PAGE_MS 5000  // layar 128x32: ganti halaman tiap 5 detik
+
+static bool ParseEmotion(const char* name, Emotion& out);  // didefinisikan di bawah
 
 #define TAG "OledDisplay"
 
@@ -196,6 +200,18 @@ void OledDisplay::SetupUI() {
         lv_obj_add_flag(desk_canvas_, LV_OBJ_FLAG_HIDDEN);
     }
 
+    // Pengaturan dari halaman web (tampilan standby + ekspresi wajah)
+    {
+        Settings settings("display", false);
+        desk_enabled_ = settings.GetInt("desk", 1) != 0;
+        Emotion saved;
+        std::string face = settings.GetString("face", "auto");
+        if (ParseEmotion(face.c_str(), saved) && saved != Emotion::Neutral) {
+            emotion_ = saved;
+            emotion_locked_ = true;
+        }
+    }
+
     timer_ = lv_timer_create(
         [](lv_timer_t* t) {
             auto disp = static_cast<OledDisplay*>(lv_timer_get_user_data(t));
@@ -226,6 +242,12 @@ static bool ParseEmotion(const char* name, Emotion& out) {
         out = Emotion::Sad;
     } else if (!strcmp(name, "angry") || !strcmp(name, "marah")) {
         out = Emotion::Angry;
+    } else if (!strcmp(name, "sleepy") || !strcmp(name, "tired") ||
+               !strcmp(name, "ngantuk")) {
+        out = Emotion::Sleepy;
+    } else if (!strcmp(name, "funny") || !strcmp(name, "silly") ||
+               !strcmp(name, "lucu")) {
+        out = Emotion::Funny;
     } else if (!strcmp(name, "neutral") || !strcmp(name, "normal") ||
                !strcmp(name, "biasa")) {
         out = Emotion::Neutral;
@@ -253,6 +275,23 @@ bool OledDisplay::SetFaceMode(const char* mode) {
     emotion_ = e;
     emotion_locked_ = (e != Emotion::Neutral);
     return true;
+}
+
+const char* OledDisplay::FaceModeName() const {
+    if (!emotion_locked_) return "auto";
+    switch (emotion_) {
+        case Emotion::Happy:  return "happy";
+        case Emotion::Sad:    return "sad";
+        case Emotion::Angry:  return "angry";
+        case Emotion::Sleepy: return "sleepy";
+        case Emotion::Funny:  return "funny";
+        default:              return "auto";
+    }
+}
+
+void OledDisplay::SetDeskEnabled(bool on) {
+    DisplayLockGuard lock(this);
+    desk_enabled_ = on;
 }
 
 void OledDisplay::SetChatMessage(const char* role, const char* content) {}
@@ -450,7 +489,7 @@ void OledDisplay::RedrawDesk() {
 }
 
 void OledDisplay::UpdateDesk() {
-    bool want = desk_requested_ &&
+    bool want = desk_enabled_ && desk_requested_ &&
                 static_cast<int32_t>(lv_tick_get() - desk_show_at_) >= 0;
     if (!want || desk_canvas_ == nullptr) {
         if (desk_visible_) HideDesk();
@@ -667,6 +706,20 @@ void OledDisplay::ApplyEmotion(int eye_height) {
             lp = kBrowDown;                                  // alis miring ke dalam
             rp = kBrowUp;
             break;
+        case Emotion::Sleepy:
+            shape(5, 2, 4);                                  // mata sipit, turun sedikit
+            break;
+        case Emotion::Funny: {
+            // Mata tidak sama besar: kiri normal, kanan kecil, bergoyang pelan
+            int wig = (int)(2 * sin(lv_tick_get() / 90.0));
+            lv_obj_set_height(left_eye_, eye_height < 20 ? eye_height : 20);
+            lv_obj_set_height(right_eye_, eye_height < 8 ? eye_height : 8);
+            lv_obj_set_style_radius(left_eye_, EYE_RADIUS, 0);
+            lv_obj_set_style_radius(right_eye_, 3, 0);
+            lv_obj_set_style_translate_y(left_eye_, wig, 0);
+            lv_obj_set_style_translate_y(right_eye_, -wig, 0);
+            break;
+        }
         default:
             // Netral: behavior state tidak diubah, hanya reset geseran mata
             for (lv_obj_t* e : {left_eye_, right_eye_}) {
