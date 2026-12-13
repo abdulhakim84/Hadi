@@ -23,7 +23,7 @@ static bool ParseEmotion(const char* name, Emotion& out);  // didefinisikan di b
 // PENGATURAN UKURAN DAN POSISI MATA & MULUT
 // =================================================================
 #define EYE_WIDTH       28   // Lebar mata
-#define EYE_HEIGHT      16   // Tinggi mata
+#define EYE_HEIGHT      20   // Tinggi mata
 #define EYE_RADIUS       7   // Kehalusan sudut mata (kotak membulat)
 #define EYE_OFFSET_X    24   // Jarak mata dari titik tengah layar
 #define BROW_Y         -13   // Posisi alis dari titik tengah layar (marah/sedih)
