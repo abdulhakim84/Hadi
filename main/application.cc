@@ -16,6 +16,7 @@
 #include "websocket_protocol.h"
 #include "web_server.h"
 #include "ble_receiver.h"
+#include "radio_player.h"
 
 #include <driver/gpio.h>
 #include "freertos/FreeRTOS.h"
@@ -817,7 +818,11 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
-                        if (listening_mode_ == kListeningModeManualStop) {
+                        if (RadioPlayer::GetInstance().IsPending()) {
+                            // Tutup percakapan; radio mulai saat Idle
+                            protocol_->CloseAudioChannel();
+                            SetDeviceState(kDeviceStateIdle);
+                        } else if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
                             SetDeviceState(kDeviceStateListening);
@@ -1176,6 +1181,11 @@ void Application::HandleStateChangedEvent() {
     // Standby = layar meja (jam/tanggal/cuaca); state lain (wake word, bicara) = wajah
     if (oled) oled->SetDeskScreen(new_state == kDeviceStateIdle);
 
+    // Percakapan baru / state lain menghentikan radio
+    if (new_state != kDeviceStateIdle) {
+        RadioPlayer::GetInstance().Stop();
+    }
+
     switch (new_state) {
         case kDeviceStateUnknown:
         case kDeviceStateIdle:
@@ -1186,6 +1196,7 @@ void Application::HandleStateChangedEvent() {
             audio_service_.EnableWakeWordDetection(true);
             
             if (oled) oled->SetState(FaceState::Idle); // <--- UPDATE STATE OLED KE IDLE
+            RadioPlayer::GetInstance().StartIfPending();
             break;
 
         case kDeviceStateConnecting:
@@ -1291,6 +1302,26 @@ ListeningMode Application::GetDefaultListeningMode() const {
     return aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime;
 }
 
+void Application::AskRadioContinue() {
+    if (!protocol_ || GetDeviceState() != kDeviceStateIdle ||
+        !SetDeviceState(kDeviceStateConnecting)) {
+        return;
+    }
+    Schedule([this]() {
+        if (GetDeviceState() != kDeviceStateConnecting) {
+            return;
+        }
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+        if (!protocol_->IsAudioChannelOpened() && !protocol_->OpenAudioChannel()) {
+            SetDeviceState(kDeviceStateIdle);
+            return;
+        }
+        // Teks ini dikirim ke server sebagai pemicu agar AI bertanya
+        protocol_->SendWakeWordDetected("radio habis, tanya lanjut atau selesai");
+        SetListeningMode(GetDefaultListeningMode());
+    });
+}
+
 void Application::Reboot() {
     ESP_LOGI(TAG, "Rebooting...");
     // Disconnect the audio channel
@@ -1391,6 +1422,10 @@ bool Application::CanEnterSleepMode() {
     }
 
     if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        return false;
+    }
+
+    if (RadioPlayer::GetInstance().IsPlaying()) {
         return false;
     }
 

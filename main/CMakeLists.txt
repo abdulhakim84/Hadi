@@ -38,6 +38,7 @@ set(SOURCES "audio/audio_codec.cc"
             "web_server.cc"
             "weather.cc"
             "ble_receiver.cc"
+            "radio_player.cc"
             )
 
 set(INCLUDE_DIRS "." "display" "display/lvgl_display" "audio" "audio/demuxer" "protocols")
@@ -294,6 +295,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_app_format
                         app_update
                         esp_http_server
+                        esp_http_client
                         spi_flash
                         mbedtls
                         console

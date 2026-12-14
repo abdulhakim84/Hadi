@@ -11,6 +11,7 @@
 #include <esp_pthread.h>
 
 #include "application.h"
+#include "radio_player.h"
 #include "display.h"
 #include "oled_display.h"
 #include "board.h"
@@ -182,6 +183,28 @@ AddTool("self.drive_car",
             }
             return "Aksi tidak valid";
         });  
+
+    AddTool("self.radio.play",
+        "Nyalakan radio internet selama 5 menit. Gunakan jika pengguna meminta 'nyalakan radio', "
+        "atau menjawab 'lanjut' setelah ditanya apakah mau lanjut mendengarkan radio. "
+        "Jawab sangat singkat; radio mulai setelah kamu selesai bicara.\n"
+        "Jika kamu menerima pesan 'radio habis, tanya lanjut atau selesai', jangan panggil tool ini dulu: "
+        "tanyakan kepada pengguna apakah lanjut dengarkan radio atau selesai.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            RadioPlayer::GetInstance().Request();
+            return std::string("Radio akan diputar 5 menit");
+        });
+
+    AddTool("self.radio.stop",
+        "Matikan radio. Gunakan jika pengguna meminta radio dimatikan atau menjawab 'selesai'.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            auto& radio = RadioPlayer::GetInstance();
+            radio.CancelRequest();
+            radio.Stop();
+            return std::string("Radio dimatikan");
+        });
 
     AddTool("self.face.set_emotion",
         "Ubah ekspresi wajah robot di layar OLED. Gunakan tool ini jika pengguna meminta wajah tertentu, "
