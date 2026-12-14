@@ -135,6 +135,8 @@ public:
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
     void ResetDecoder();
+    // Tulis PCM mono langsung ke speaker (dipakai radio)
+    void WritePcm(std::vector<int16_t>& pcm);
     void SetModelsList(srmodel_list_t* models_list);
 
 private:
