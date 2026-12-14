@@ -11,9 +11,9 @@
 #include <esp_pthread.h>
 
 #include "application.h"
-#include "radio_player.h"
 #include "display.h"
 #include "oled_display.h"
+#include "radio_player.h"
 #include "board.h"
 #include "settings.h"
 #include "lvgl_theme.h"
@@ -184,34 +184,14 @@ AddTool("self.drive_car",
             return "Aksi tidak valid";
         });  
 
-    AddTool("self.radio.play",
-        "Nyalakan radio internet selama 5 menit. Gunakan jika pengguna meminta 'nyalakan radio', "
-        "atau menjawab 'lanjut' setelah ditanya apakah mau lanjut mendengarkan radio. "
-        "Jawab sangat singkat; radio mulai setelah kamu selesai bicara.\n"
-        "Jika kamu menerima pesan 'radio habis, tanya lanjut atau selesai', jangan panggil tool ini dulu: "
-        "tanyakan kepada pengguna apakah lanjut dengarkan radio atau selesai.",
-        PropertyList(),
-        [](const PropertyList& properties) -> ReturnValue {
-            RadioPlayer::GetInstance().Request();
-            return std::string("Radio akan diputar 5 menit");
-        });
-
-    AddTool("self.radio.stop",
-        "Matikan radio. Gunakan jika pengguna meminta radio dimatikan atau menjawab 'selesai'.",
-        PropertyList(),
-        [](const PropertyList& properties) -> ReturnValue {
-            auto& radio = RadioPlayer::GetInstance();
-            radio.CancelRequest();
-            radio.Stop();
-            return std::string("Radio dimatikan");
-        });
-
     AddTool("self.face.set_emotion",
         "Ubah ekspresi wajah robot di layar OLED. Gunakan tool ini jika pengguna meminta wajah tertentu, "
-        "misalnya 'wajah sedih', 'wajah marah', 'wajah senang', atau 'wajah normal'.\n"
+        "misalnya 'wajah sedih', 'wajah marah', 'wajah senang', 'wajah ngantuk', 'wajah lucu', atau 'wajah normal'. "
+        "Layar akan terus menampilkan wajah (jam standby dimatikan) sampai pengguna meminta jam kembali.\n"
         "Args:\n"
-        "  `emotion`: salah satu dari 'happy' (senang), 'sad' (sedih), 'angry' (marah), 'neutral' (normal).\n"
-        "Ekspresi akan bertahan sampai pengguna meminta ekspresi lain atau 'neutral'.",
+        "  `emotion`: salah satu dari 'happy' (senang), 'sad' (sedih), 'angry' (marah), "
+        "'sleepy' (ngantuk), 'funny' (lucu), 'neutral' (normal).\n"
+        "Ekspresi bertahan sampai pengguna meminta ekspresi lain atau 'neutral'.",
         PropertyList({
             Property("emotion", kPropertyTypeString)
         }),
@@ -222,9 +202,25 @@ AddTool("self.drive_car",
                 return "Layar ini tidak mendukung ekspresi wajah";
             }
             if (!oled->SetFaceMode(emotion.c_str())) {
-                return "Emosi tidak dikenal. Gunakan happy, sad, angry, atau neutral";
+                return "Emosi tidak dikenal. Gunakan happy, sad, angry, sleepy, funny, atau neutral";
             }
+            oled->SetDeskEnabled(false);  // wajah terus tampil, jam standby dimatikan
             return "Ekspresi wajah diubah menjadi " + emotion;
+        });
+
+    AddTool("self.display.show_desk",
+        "Kembalikan layar OLED ke tampilan jam dan tanggal saat standby (menetap, bukan sementara). "
+        "Gunakan tool ini jika pengguna meminta 'tampilkan jam' secara menetap, 'kembali ke jam', "
+        "'mode jam', 'tampilan standby', atau ingin wajah di layar diganti jam lagi. "
+        "Wajah akan tetap muncul saat percakapan berlangsung.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            auto* oled = dynamic_cast<OledDisplay*>(Board::GetInstance().GetDisplay());
+            if (oled == nullptr) {
+                return "Layar ini tidak mendukung tampilan jam";
+            }
+            oled->SetDeskEnabled(true);
+            return "Layar kembali menampilkan jam dan tanggal saat standby";
         });
 
     AddTool("self.display.show_clock",
@@ -244,6 +240,34 @@ AddTool("self.drive_car",
             }
             oled->ShowClock(seconds);
             return "Jam ditampilkan di layar selama " + std::to_string(seconds) + " detik";
+        });
+
+    AddTool("self.radio.play",
+        "Putar radio streaming lewat speaker perangkat. Gunakan tool ini jika pengguna meminta "
+        "'putar radio', 'nyalakan radio', atau 'dengarkan radio' (boleh dengan lama waktu, misalnya "
+        "'putar radio 5 menit'). Radio mulai setelah percakapan selesai, berhenti otomatis setelah "
+        "waktu habis, dan berhenti jika pengguna memanggil kata bangun.\n"
+        "Args:\n"
+        "  `minutes`: lama memutar radio dalam menit (1-60, default 5).",
+        PropertyList({
+            Property("minutes", kPropertyTypeInteger, 5, 1, 60)
+        }),
+        [](const PropertyList& properties) -> ReturnValue {
+            int minutes = properties["minutes"].value<int>();
+            if (!RadioPlayer::GetInstance().Start(RadioPlayer::DefaultUrl(), minutes)) {
+                return "Radio gagal dimulai";
+            }
+            return "Radio akan diputar selama " + std::to_string(minutes) +
+                   " menit setelah percakapan selesai";
+        });
+
+    AddTool("self.radio.stop",
+        "Hentikan radio streaming yang sedang diputar. Gunakan jika pengguna meminta "
+        "'matikan radio', 'stop radio', atau 'berhenti memutar radio'.",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            RadioPlayer::GetInstance().Stop();
+            return "Radio dihentikan";
         });
 
     // Restore the original tools list to the end of the tools list

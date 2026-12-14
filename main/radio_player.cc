@@ -1,244 +1,436 @@
 #include "radio_player.h"
-#include "application.h"
-#include "board.h"
-#include "oled_display.h"
-#include "assets/lang_config.h"
 
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_crt_bundle.h>
 #include <esp_mp3_dec.h>
+#if __has_include(<esp_aac_dec.h>)
+#include <esp_aac_dec.h>
+#define RADIO_HAS_AAC 1
+#endif
 #include <esp_audio_simple_dec.h>
 #include <esp_audio_simple_dec_default.h>
 #include <esp_ae_rate_cvt.h>
-
+#include <freertos/idf_additions.h>
+#include <stdlib.h>
+#include <string.h>
+#include <algorithm>
 #include <vector>
+
+#include "application.h"
+#include "board.h"
+#include "oled_display.h"
 
 #define TAG "Radio"
 
-static const char* RADIO_URL = "https://dn601703.us.archive.org/0/items/SheilaOn7FullAlbumMusimYangBaik/Selamat%20Datang.mp3";
-static const int64_t RADIO_DURATION_US = 5LL * 60 * 1000000;  // 5 menit
-static const int RADIO_MAX_FAILURES = 3;
+// Radio bawaan. Ganti URL ini untuk stasiun lain (HTTP atau HTTPS, MP3 atau AAC).
+#define RADIO_DEFAULT_URL "http://stream.radiojar.com/4ywdgup3bnzuv"
 
-void RadioPlayer::StartIfPending() {
-    if (!pending_.exchange(false)) {
-        return;
+#define RADIO_WAIT_IDLE_MS    90000      // tunggu percakapan selesai maksimal 90 detik
+#define RADIO_BUF_PSRAM       (96 * 1024) // buffer data stream (PSRAM): sekitar 6 detik @128 kbps
+#define RADIO_BUF_INTERNAL    (24 * 1024) // cadangan bila PSRAM tidak tersedia
+#define RADIO_PREBUFFER_BYTES (32 * 1024) // isi buffer sebelum mulai bunyi
+#define RADIO_PREBUFFER_MS    15000       // batas waktu menunggu pre-buffer
+#define RADIO_DEC_BUF_SIZE    8192        // buffer data masuk ke dekoder
+#define RADIO_CHUNK_MS        100         // gabungkan suara ~100 ms per kiriman ke speaker
+#define RADIO_MAX_RECONNECT   4
+#define RADIO_STALL_MS        10000       // tidak ada data selama ini: berhenti
+
+RadioPlayer& RadioPlayer::GetInstance() {
+    static RadioPlayer instance;
+    return instance;
+}
+
+const char* RadioPlayer::DefaultUrl() { return RADIO_DEFAULT_URL; }
+
+bool RadioPlayer::Start(const std::string& url, int minutes) {
+    if (minutes < 1) minutes = 1;
+    if (minutes > 60) minutes = 60;
+
+    if (active_) {
+        // Hentikan radio yang sedang jalan, lalu mulai ulang
+        stop_ = true;
+        for (int i = 0; i < 100 && active_; i++) vTaskDelay(pdMS_TO_TICKS(50));
+        if (active_) return false;
     }
-    uint32_t generation = ++generation_;
-    playing_ = true;
-
-    auto& board = Board::GetInstance();
-    // Matikan mode hemat daya WiFi supaya streaming tidak putus-putus
-    board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
-    auto* oled = dynamic_cast<OledDisplay*>(board.GetDisplay());
-    if (oled) oled->ShowText("Radio");
-
-    struct Args { RadioPlayer* self; uint32_t generation; };
-    auto* args = new Args{this, generation};
-    if (xTaskCreate(TaskEntry, "radio", 8192, args, 3, nullptr) != pdPASS) {
-        ESP_LOGE(TAG, "Gagal membuat task radio");
-        delete args;
-        Stop();
+    url_ = url.empty() ? RADIO_DEFAULT_URL : url;
+    minutes_ = minutes;
+    stop_ = false;
+    active_ = true;
+    if (xTaskCreate(PlayerTask, "radio", 12288, this, 3, nullptr) != pdPASS) {
+        active_ = false;
+        return false;
     }
+    return true;
 }
 
 void RadioPlayer::Stop() {
-    if (!playing_.exchange(false)) {
-        return;
-    }
-    ++generation_;  // task lama akan keluar sendiri
-    auto* oled = dynamic_cast<OledDisplay*>(Board::GetInstance().GetDisplay());
-    if (oled) oled->HideText();
+    stop_ = true;
 }
 
-void RadioPlayer::TaskEntry(void* arg) {
-    struct Args { RadioPlayer* self; uint32_t generation; };
-    auto* args = static_cast<Args*>(arg);
-    args->self->Run(args->generation);
-    delete args;
+void RadioPlayer::PlayerTask(void* arg) {
+    auto* self = static_cast<RadioPlayer*>(arg);
+    self->RunPlayer();
+    self->active_ = false;
     vTaskDelete(nullptr);
 }
 
-void RadioPlayer::Run(uint32_t generation) {
-    auto& app = Application::GetInstance();
+void RadioPlayer::ReaderTask(void* arg) {
+    auto* self = static_cast<RadioPlayer*>(arg);
+    self->RunReader();
+    self->reader_done_ = true;
+    vTaskDelete(nullptr);
+}
 
-    // Tunggu suara AI benar-benar habis
-    while (Active(generation) && !app.GetAudioService().IsPlaybackIdle()) {
+// ---------------------------------------------------------------------------
+// Task jaringan: ambil data stream (ikuti redirect, mendukung HTTPS) -> buffer
+// ---------------------------------------------------------------------------
+void RadioPlayer::RunReader() {
+    constexpr size_t kReadSize = 4096;
+    uint8_t* tmp = (uint8_t*)malloc(kReadSize);
+    if (tmp == nullptr) return;
+
+    int failures = 0;
+    while (!stop_ && failures <= RADIO_MAX_RECONNECT) {
+        esp_http_client_config_t config = {};
+        config.url = url_.c_str();
+        config.timeout_ms = 8000;
+        config.buffer_size = 2048;
+        config.buffer_size_tx = 1024;
+        config.crt_bundle_attach = esp_crt_bundle_attach;
+        config.user_agent = "Xiaozhi-Radio/1.0";
+
+        esp_http_client_handle_t client = esp_http_client_init(&config);
+        if (client == nullptr) {
+            failures++;
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        esp_http_client_set_header(client, "Icy-MetaData", "0");
+
+        // Banyak stasiun mengalihkan (301/302) ke server stream, jadi ikuti manual
+        int status = 0;
+        for (int i = 0; i < 6 && !stop_; i++) {
+            if (esp_http_client_open(client, 0) != ESP_OK) break;
+            esp_http_client_fetch_headers(client);
+            status = esp_http_client_get_status_code(client);
+            if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
+                break;
+            }
+            esp_http_client_set_redirection(client);
+            esp_http_client_close(client);
+        }
+        if (status != 200) {
+            ESP_LOGW(TAG, "HTTP status %d", status);
+            esp_http_client_cleanup(client);
+            failures++;
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            continue;
+        }
+
+        char* ct = nullptr;
+        if (esp_http_client_get_header(client, "Content-Type", &ct) == ESP_OK && ct != nullptr) {
+            strlcpy(content_type_, ct, sizeof(content_type_));
+        }
+        ESP_LOGI(TAG, "Stream tersambung, Content-Type: %s", content_type_);
+        headers_ready_ = true;
+
+        while (!stop_) {
+            int n = esp_http_client_read(client, (char*)tmp, kReadSize);
+            if (n <= 0) {
+                ESP_LOGW(TAG, "Stream terputus (%d)", n);
+                break;
+            }
+            failures = 0;
+            size_t sent = 0;
+            while (sent < (size_t)n && !stop_) {
+                sent += xStreamBufferSend(stream_buf_, tmp + sent, n - sent, pdMS_TO_TICKS(500));
+            }
+        }
+        esp_http_client_close(client);
+        esp_http_client_cleanup(client);
+
+        if (!stop_) {
+            failures++;
+            vTaskDelay(pdMS_TO_TICKS(1000));   // sambung ulang
+        }
+    }
+    free(tmp);
+}
+
+// ---------------------------------------------------------------------------
+// Deteksi format: ADTS (AAC) atau MP3
+// ---------------------------------------------------------------------------
+static esp_audio_simple_dec_type_t DetectFormat(const char* content_type, const uint8_t* d, size_t n) {
+    std::string ct = content_type;
+    std::transform(ct.begin(), ct.end(), ct.begin(), ::tolower);
+    if (ct.find("aac") != std::string::npos || ct.find("mp4a") != std::string::npos) {
+        return ESP_AUDIO_SIMPLE_DEC_TYPE_AAC;
+    }
+    if (n >= 3 && memcmp(d, "ID3", 3) == 0) {
+        return ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+    }
+    // Cari dua header ADTS berurutan (sebagian server memberi label "audio/mpeg" untuk AAC)
+    for (size_t i = 0; i + 8 < n; i++) {
+        if (d[i] == 0xFF && (d[i + 1] & 0xF6) == 0xF0) {
+            size_t len = ((d[i + 3] & 0x03) << 11) | (d[i + 4] << 3) | (d[i + 5] >> 5);
+            if (len >= 7 && i + len + 1 < n && d[i + len] == 0xFF && (d[i + len + 1] & 0xF6) == 0xF0) {
+                return ESP_AUDIO_SIMPLE_DEC_TYPE_AAC;
+            }
+        }
+    }
+    return ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+}
+
+// ---------------------------------------------------------------------------
+// Task pemutar: buffer -> dekode -> resample -> speaker
+// ---------------------------------------------------------------------------
+void RadioPlayer::RunPlayer() {
+    auto& app = Application::GetInstance();
+    auto& audio = app.GetAudioService();
+    auto& board = Board::GetInstance();
+    auto* codec = board.GetAudioCodec();
+    const int out_rate = codec->output_sample_rate();
+
+    // 1) Tunggu percakapan selesai dan suara AI habis (agar tidak bercampur)
+    int waited = 0;
+    while (!stop_ && (app.GetDeviceState() != kDeviceStateIdle || !audio.IsPlaybackIdle())) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        waited += 200;
+        if (waited >= RADIO_WAIT_IDLE_MS) {
+            ESP_LOGW(TAG, "Perangkat tidak standby, radio dibatalkan");
+            return;
+        }
+    }
+    if (stop_) return;
+
+    // 2) Buffer data stream (PSRAM bila ada)
+    stream_buf_ = xStreamBufferCreateWithCaps(RADIO_BUF_PSRAM, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t buf_size = RADIO_BUF_PSRAM;
+    if (stream_buf_ == nullptr) {
+        stream_buf_ = xStreamBufferCreateWithCaps(RADIO_BUF_INTERNAL, 1, MALLOC_CAP_8BIT);
+        buf_size = RADIO_BUF_INTERNAL;
+    }
+    if (stream_buf_ == nullptr) {
+        ESP_LOGE(TAG, "Memori buffer tidak cukup");
+        return;
+    }
+    ESP_LOGI(TAG, "Buffer stream %u KB", (unsigned)(buf_size / 1024));
+
+    // Mode WiFi performa penuh supaya streaming tidak tersendat oleh penghemat daya
+    board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    auto* oled = dynamic_cast<OledDisplay*>(board.GetDisplay());
+    if (oled) oled->ShowText("Radio", minutes_ * 60 + 60);
+
+    static bool registered = false;
+    if (!registered) {
+        esp_mp3_dec_register();
+#ifdef RADIO_HAS_AAC
+        esp_aac_dec_register();
+#endif
+        esp_audio_simple_dec_register_default();
+        registered = true;
+    }
+
+    uint8_t* dec_in = (uint8_t*)malloc(RADIO_DEC_BUF_SIZE);
+    uint32_t pcm_cap = 8192;
+    uint8_t* pcm_buf = (uint8_t*)malloc(pcm_cap);
+    esp_audio_simple_dec_handle_t decoder = nullptr;
+    esp_ae_rate_cvt_handle_t resampler = nullptr;
+    int resampler_src_rate = 0;
+
+    // 3) Mulai membaca stream
+    reader_done_ = false;
+    headers_ready_ = false;
+    content_type_[0] = '\0';
+    if (dec_in == nullptr || pcm_buf == nullptr ||
+        xTaskCreate(ReaderTask, "radio_net", 10240, this, 4, nullptr) != pdPASS) {
+        ESP_LOGE(TAG, "Gagal memulai task jaringan");
+        reader_done_ = true;
+        stop_ = true;
+    }
+
+    // 4) Pre-buffer: tunggu buffer terisi sebelum mulai bunyi
+    int64_t prebuf_start = esp_timer_get_time();
+    while (!stop_) {
+        size_t avail = xStreamBufferBytesAvailable(stream_buf_);
+        if (avail >= std::min<size_t>(RADIO_PREBUFFER_BYTES, buf_size / 2)) break;
+        if (reader_done_) break;
+        if ((esp_timer_get_time() - prebuf_start) / 1000 > RADIO_PREBUFFER_MS) break;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-    int64_t deadline_us = 0;  // dihitung sejak audio pertama keluar
-    int failures = 0;
-    while (Active(generation) && failures < RADIO_MAX_FAILURES) {
-        if (deadline_us != 0 && esp_timer_get_time() >= deadline_us) {
-            break;
-        }
-        if (PlayOnce(generation, deadline_us)) {
-            failures = 0;
-        } else {
-            failures++;
-            vTaskDelay(pdMS_TO_TICKS(1000));
+    size_t have = 0;
+    if (!stop_) {
+        have = xStreamBufferReceive(stream_buf_, dec_in, 2048, 0);
+        if (have == 0) {
+            ESP_LOGW(TAG, "Tidak ada data dari stream");
+            stop_ = true;
         }
     }
 
-    bool failed = failures >= RADIO_MAX_FAILURES;
-    app.Schedule([this, generation, failed]() {
-        if (!Active(generation)) {
-            return;  // sudah dihentikan pengguna
+    // 5) Pilih dekoder (MP3 / AAC) dari Content-Type dan isi data
+    if (!stop_) {
+        auto type = DetectFormat(content_type_, dec_in, have);
+        ESP_LOGI(TAG, "Format: %s", type == ESP_AUDIO_SIMPLE_DEC_TYPE_AAC ? "AAC" : "MP3");
+        esp_audio_simple_dec_cfg_t cfg = {};
+        cfg.dec_type = type;
+        if (esp_audio_simple_dec_open(&cfg, &decoder) != ESP_AUDIO_ERR_OK) {
+            ESP_LOGE(TAG, "Gagal membuka dekoder");
+            stop_ = true;
         }
-        Stop();
-        auto& app = Application::GetInstance();
-        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
-        if (failed) {
-            app.Alert(Lang::Strings::ERROR, "Radio gagal diputar", "cancel",
-                      Lang::Sounds::OGG_EXCLAMATION);
-        } else {
-            app.AskRadioContinue();
-        }
-    });
-}
-
-bool RadioPlayer::PlayOnce(uint32_t generation, int64_t& deadline_us) {
-    esp_http_client_config_t config = {};
-    config.url = RADIO_URL;
-    config.timeout_ms = 5000;
-    config.buffer_size = 16384;
-    config.buffer_size_tx = 16384;
-    config.crt_bundle_attach = esp_crt_bundle_attach;  // jika dialihkan ke https
-    config.user_agent = "ESP32-Radio";
-
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (client == nullptr) {
-        return false;
     }
 
-    // radiojar mengalihkan (302) ke server stream, jadi ikuti manual
-    int status = 0;
-    for (int i = 0; i < 5 && Active(generation); i++) {
-        if (esp_http_client_open(client, 0) != ESP_OK) {
+    std::vector<int16_t> chunk;
+    const size_t chunk_target = (size_t)out_rate * RADIO_CHUNK_MS / 1000;
+    chunk.reserve(chunk_target + 2048);
+    int64_t deadline_us = 0;
+    int64_t last_data_us = esp_timer_get_time();
+    int push_failures = 0;
+    bool playing = false;
+
+    // 6) Loop utama: baca dari buffer, dekode, putar
+    while (!stop_) {
+        if (app.GetDeviceState() != kDeviceStateIdle) {
+            break;   // wake word / percakapan dimulai: hentikan radio
+        }
+        if (playing && esp_timer_get_time() >= deadline_us) {
+            ESP_LOGI(TAG, "Waktu habis, radio berhenti");
             break;
         }
-        esp_http_client_fetch_headers(client);
-        status = esp_http_client_get_status_code(client);
-        if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
-            break;
+
+        // Isi ulang data masuk (sisa dari putaran sebelumnya tetap dipertahankan)
+        if (have >= RADIO_DEC_BUF_SIZE) {
+            // Buffer penuh tapi tidak ada hasil dekode: buang sebagian untuk mencari sinkronisasi baru
+            size_t drop = 256;
+            memmove(dec_in, dec_in + drop, have - drop);
+            have -= drop;
         }
-        esp_http_client_set_redirection(client);
-        esp_http_client_close(client);
-    }
-    if (status != 200) {
-        ESP_LOGE(TAG, "HTTP status %d", status);
-        esp_http_client_cleanup(client);
-        return false;
-    }
-
-    esp_mp3_dec_register();
-    esp_audio_simple_dec_register_default();
-    esp_audio_simple_dec_cfg_t dec_cfg = {};
-    dec_cfg.dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
-    esp_audio_simple_dec_handle_t decoder = nullptr;
-    if (esp_audio_simple_dec_open(&dec_cfg, &decoder) != ESP_AUDIO_ERR_OK) {
-        ESP_LOGE(TAG, "Gagal membuka decoder MP3");
-        esp_http_client_cleanup(client);
-        return false;
-    }
-
-    auto& app = Application::GetInstance();
-    auto codec = Board::GetInstance().GetAudioCodec();
-    std::vector<uint8_t> in(2048);
-    std::vector<uint8_t> out(8192);
-    esp_ae_rate_cvt_handle_t resampler = nullptr;
-    int resampler_rate = 0;
-    bool played = false;
-
-    while (Active(generation)) {
-        if (deadline_us != 0 && esp_timer_get_time() >= deadline_us) {
-            break;
-        }
-        int len = esp_http_client_read(client, (char*)in.data(), in.size());
-        if (len <= 0) {
-            ESP_LOGW(TAG, "Stream terputus, menyambung ulang");
-            break;
+        size_t got = xStreamBufferReceive(stream_buf_, dec_in + have, RADIO_DEC_BUF_SIZE - have,
+                                          pdMS_TO_TICKS(200));
+        have += got;
+        if (got > 0) {
+            last_data_us = esp_timer_get_time();
+        } else if (have == 0) {
+            if (reader_done_ && xStreamBufferBytesAvailable(stream_buf_) == 0) break;
+            if ((esp_timer_get_time() - last_data_us) / 1000 > RADIO_STALL_MS) {
+                ESP_LOGW(TAG, "Stream macet, radio berhenti");
+                break;
+            }
+            continue;
         }
 
         esp_audio_simple_dec_raw_t raw = {};
-        raw.buffer = in.data();
-        raw.len = len;
-        while (raw.len > 0 && Active(generation)) {
-            esp_audio_simple_dec_out_t frame = {};
-            frame.buffer = out.data();
-            frame.len = out.size();
-            auto ret = esp_audio_simple_dec_process(decoder, &raw, &frame);
+        raw.buffer = dec_in;
+        raw.len = (uint32_t)have;
+        raw.eos = false;
+
+        while (raw.len > 0 && !stop_) {
+            esp_audio_simple_dec_out_t out = {};
+            out.buffer = pcm_buf;
+            out.len = pcm_cap;
+            auto ret = esp_audio_simple_dec_process(decoder, &raw, &out);
             if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
-                out.resize(frame.needed_size);
+                uint32_t need = out.needed_size > pcm_cap ? out.needed_size : pcm_cap * 2;
+                uint8_t* bigger = (uint8_t*)realloc(pcm_buf, need);
+                if (bigger == nullptr) { stop_ = true; break; }
+                pcm_buf = bigger;
+                pcm_cap = need;
                 continue;
             }
-            if (ret != ESP_AUDIO_ERR_OK) {
-                ESP_LOGW(TAG, "Decode error %d", ret);
-                break;
+            if (ret != ESP_AUDIO_ERR_OK && raw.consumed == 0) {
+                break;   // data belum lengkap satu frame: tambah data dari buffer
             }
             raw.buffer += raw.consumed;
             raw.len -= raw.consumed;
-            if (frame.decoded_size == 0) {
-                continue;
-            }
+            raw.consumed = 0;
+            if (ret != ESP_AUDIO_ERR_OK || out.decoded_size == 0) continue;
 
             esp_audio_simple_dec_info_t info = {};
             esp_audio_simple_dec_get_info(decoder, &info);
-            if (info.sample_rate == 0 || info.channel == 0 || info.bits_per_sample != 16) {
-                continue;
-            }
+            if (info.sample_rate == 0 || info.channel == 0 || info.bits_per_sample != 16) continue;
 
             // Jadikan mono
-            auto* samples = reinterpret_cast<int16_t*>(out.data());
-            size_t count = frame.decoded_size / sizeof(int16_t) / info.channel;
-            std::vector<int16_t> mono(count);
-            for (size_t i = 0; i < count; i++) {
+            const int ch = info.channel;
+            const int16_t* src = (const int16_t*)pcm_buf;
+            size_t frames = out.decoded_size / sizeof(int16_t) / ch;
+            std::vector<int16_t> mono(frames);
+            for (size_t i = 0; i < frames; i++) {
                 int32_t sum = 0;
-                for (int ch = 0; ch < info.channel; ch++) {
-                    sum += samples[i * info.channel + ch];
-                }
-                mono[i] = sum / info.channel;
+                for (int c = 0; c < ch; c++) sum += src[i * ch + c];
+                mono[i] = (int16_t)(sum / ch);
             }
 
-            // Samakan sample rate dengan speaker (mis. 44100 -> 24000)
-            if ((int)info.sample_rate != codec->output_sample_rate()) {
-                if (resampler == nullptr || resampler_rate != (int)info.sample_rate) {
-                    if (resampler != nullptr) esp_ae_rate_cvt_close(resampler);
+            // Samakan sample rate dengan speaker (pengaturan ringan agar CPU tidak terbebani)
+            if ((int)info.sample_rate != out_rate) {
+                if (resampler == nullptr || resampler_src_rate != (int)info.sample_rate) {
+                    if (resampler) esp_ae_rate_cvt_close(resampler);
                     resampler = nullptr;
-                    esp_ae_rate_cvt_cfg_t cfg = {};
-                    cfg.src_rate = info.sample_rate;
-                    cfg.dest_rate = (uint32_t)codec->output_sample_rate();
-                    cfg.channel = 1;
-                    cfg.bits_per_sample = ESP_AUDIO_BIT16;
-                    cfg.complexity = 2;
-                    cfg.perf_type = ESP_AE_RATE_CVT_PERF_TYPE_SPEED;
-                    esp_ae_rate_cvt_open(&cfg, &resampler);
-                    resampler_rate = info.sample_rate;
+                    esp_ae_rate_cvt_cfg_t rcfg = {};
+                    rcfg.src_rate = info.sample_rate;
+                    rcfg.dest_rate = (uint32_t)out_rate;
+                    rcfg.channel = 1;
+                    rcfg.bits_per_sample = ESP_AUDIO_BIT16;
+                    rcfg.complexity = 2;
+                    rcfg.perf_type = ESP_AE_RATE_CVT_PERF_TYPE_SPEED;
+                    esp_ae_rate_cvt_open(&rcfg, &resampler);
+                    resampler_src_rate = info.sample_rate;
+                    ESP_LOGI(TAG, "Sample rate stream %d Hz, ch %d -> speaker %d Hz",
+                             (int)info.sample_rate, ch, out_rate);
                 }
                 if (resampler == nullptr) continue;
                 uint32_t max_out = 0;
                 esp_ae_rate_cvt_get_max_out_sample_num(resampler, mono.size(), &max_out);
-                std::vector<int16_t> resampled(max_out);
+                std::vector<int16_t> rs(max_out);
                 uint32_t actual = max_out;
                 esp_ae_rate_cvt_process(resampler, (esp_ae_sample_t)mono.data(), mono.size(),
-                                        (esp_ae_sample_t)resampled.data(), &actual);
-                resampled.resize(actual);
-                mono = std::move(resampled);
+                                        (esp_ae_sample_t)rs.data(), &actual);
+                rs.resize(actual);
+                mono = std::move(rs);
             }
 
-            if (!Active(generation)) break;
-            if (deadline_us == 0) {
-                deadline_us = esp_timer_get_time() + RADIO_DURATION_US;
+            chunk.insert(chunk.end(), mono.begin(), mono.end());
+            if (chunk.size() >= chunk_target) {
+                if (!playing) {
+                    playing = true;
+                    deadline_us = esp_timer_get_time() + (int64_t)minutes_ * 60 * 1000000;
+                    ESP_LOGI(TAG, "Radio mulai diputar selama %d menit", minutes_);
+                }
+                std::vector<int16_t> to_play = std::move(chunk);
+                chunk = std::vector<int16_t>();
+                chunk.reserve(chunk_target + 2048);
+                if (!audio.PushPcmToPlayback(std::move(to_play))) {
+                    if (++push_failures >= 5) {
+                        ESP_LOGW(TAG, "Antrean suara macet, radio berhenti");
+                        stop_ = true;
+                    }
+                } else {
+                    push_failures = 0;
+                }
             }
-            app.GetAudioService().WritePcm(mono);
-            played = true;
         }
+
+        // Sisa data yang belum terpakai (frame terpotong) dipindah ke awal buffer
+        if (raw.len > 0 && raw.buffer != dec_in) {
+            memmove(dec_in, raw.buffer, raw.len);
+        }
+        have = raw.len;
     }
 
-    if (resampler != nullptr) esp_ae_rate_cvt_close(resampler);
-    esp_audio_simple_dec_close(decoder);
-    esp_http_client_cleanup(client);
-    return played;
+    // 7) Bersih-bersih
+    stop_ = true;
+    for (int i = 0; i < 60 && !reader_done_; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    if (decoder) esp_audio_simple_dec_close(decoder);
+    if (resampler) esp_ae_rate_cvt_close(resampler);
+    free(dec_in);
+    free(pcm_buf);
+    if (reader_done_ && stream_buf_) {
+        vStreamBufferDeleteWithCaps(stream_buf_);
+    }
+    stream_buf_ = nullptr;
+    board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+    if (oled) oled->HideText();
+    ESP_LOGI(TAG, "Radio selesai");
 }

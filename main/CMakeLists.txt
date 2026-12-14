@@ -37,8 +37,8 @@ set(SOURCES "audio/audio_codec.cc"
             "main.cc"
             "web_server.cc"
             "weather.cc"
-            "ble_receiver.cc"
             "radio_player.cc"
+            "ble_receiver.cc"
             )
 
 set(INCLUDE_DIRS "." "display" "display/lvgl_display" "audio" "audio/demuxer" "protocols")
