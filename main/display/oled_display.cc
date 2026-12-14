@@ -152,7 +152,7 @@ void OledDisplay::SetupUI() {
 
     lv_obj_align(left_eye_, LV_ALIGN_CENTER, -EYE_OFFSET_X, -2);
     lv_obj_align(right_eye_, LV_ALIGN_CENTER, EYE_OFFSET_X, -2);
-    lv_obj_align(mouth_, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_align(mouth_, LV_ALIGN_CENTER, 0, 14);
 
     // --- Objek tambahan untuk emosi ---
     // Alis (dipakai untuk marah & sedih)
@@ -600,7 +600,7 @@ void OledDisplay::IdleBehavior(int base_eye_height) {
     
     // Mulut diam (bisa senyum tipis atau garis kecil lurus)
     lv_obj_set_size(mouth_, 8, 2);
-    lv_obj_align(mouth_, LV_ALIGN_CENTER, idle_move_offset_x_, 12 + idle_move_offset_y_);
+    lv_obj_align(mouth_, LV_ALIGN_CENTER, idle_move_offset_x_, 16 + idle_move_offset_y_);
 }
 
 
@@ -662,7 +662,7 @@ void OledDisplay::SpeakingBehavior(int eye_height) {
     // Posisi mata dan mulut dengan tambahan offset pergerakan agar tampak hidup
     lv_obj_align(left_eye_, LV_ALIGN_CENTER, -EYE_OFFSET_X + speak_move_offset_x_, -2 + speak_move_offset_y_);
     lv_obj_align(right_eye_, LV_ALIGN_CENTER, EYE_OFFSET_X + speak_move_offset_x_, -2 + speak_move_offset_y_);
-    lv_obj_align(mouth_, LV_ALIGN_CENTER, speak_move_offset_x_, 12);
+    lv_obj_align(mouth_, LV_ALIGN_CENTER, speak_move_offset_x_, 16);
 }
 
 
@@ -689,7 +689,7 @@ void OledDisplay::ApplyEmotion(int eye_height) {
             shape(10, 5, 0);
             arc = true;
             lv_arc_set_bg_angles(mouth_arc_, 30, 150);       // senyum
-            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 3);
+            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 7);
             break;
         case Emotion::Sad:
             shape(14, EYE_RADIUS, 2);
@@ -698,7 +698,7 @@ void OledDisplay::ApplyEmotion(int eye_height) {
             rp = kBrowDown;
             arc = true;
             lv_arc_set_bg_angles(mouth_arc_, 210, 330);      // cemberut
-            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 20);
+            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 24);
             break;
         case Emotion::Angry:
             shape(12, 3, 0);
