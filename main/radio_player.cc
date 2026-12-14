@@ -103,8 +103,8 @@ bool RadioPlayer::PlayOnce(uint32_t generation, int64_t& deadline_us) {
     esp_http_client_config_t config = {};
     config.url = RADIO_URL;
     config.timeout_ms = 5000;
-    config.buffer_size = 2048;
-    config.buffer_size_tx = 2048;
+    config.buffer_size = 16384;
+    config.buffer_size_tx = 16384;
     config.crt_bundle_attach = esp_crt_bundle_attach;  // jika dialihkan ke https
     config.user_agent = "ESP32-Radio";
 
