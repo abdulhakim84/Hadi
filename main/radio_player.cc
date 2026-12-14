@@ -26,7 +26,7 @@
 
 #define TAG "Radio"
 
-static const char* RADIO_URL = "http://stream.radiojar.com/4ywdgup3bnzuv";
+static const char* RADIO_URL = "https://dn601703.us.archive.org/0/items/SheilaOn7FullAlbumMusimYangBaik/Selamat%20Datang.mp3";
 static const int64_t RADIO_DURATION_US = 5LL * 60 * 1000000;  // 5 menit
 static const int RADIO_MAX_FAILURES = 3;
 
