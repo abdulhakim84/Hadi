@@ -497,6 +497,24 @@ void AudioService::OpusCodecTask() {
     ESP_LOGW(TAG, "Opus codec task stopped");
 }
 
+bool AudioService::PushPcmToPlayback(std::vector<int16_t>&& pcm, size_t max_queue) {
+    if (pcm.empty()) return true;
+    std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+    audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(1000), [this, max_queue]() {
+        return audio_playback_queue_.size() < max_queue || service_stopped_.load();
+    });
+    if (service_stopped_.load() || audio_playback_queue_.size() >= max_queue) {
+        return false;
+    }
+    auto task = std::make_unique<AudioTask>();
+    task->type = kAudioTaskTypeDecodeToPlaybackQueue;
+    task->pcm = std::move(pcm);
+    audio_playback_queue_.push_back(std::move(task));
+    playback_drained_notified_ = false;
+    audio_queue_cv_.notify_all();
+    return true;
+}
+
 void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
     if (decoder_sample_rate_ == sample_rate && decoder_duration_ms_ == frame_duration) {
         return;
@@ -728,16 +746,6 @@ void AudioService::PlaySound(const std::string_view& ogg) {
     });
     demuxer->Reset();
     demuxer->Process(buf, size);
-}
-
-void AudioService::WritePcm(std::vector<int16_t>& pcm) {
-    if (!codec_->output_enabled()) {
-        esp_timer_stop(audio_power_timer_);
-        esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
-        codec_->EnableOutput(true);
-    }
-    codec_->OutputData(pcm);
-    last_output_time_ = std::chrono::steady_clock::now();
 }
 
 bool AudioService::IsIdle() {

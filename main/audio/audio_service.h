@@ -133,10 +133,11 @@ public:
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
+    // Putar PCM mono yang sudah sesuai sample rate output codec (dipakai radio streaming).
+    // Menunggu bila antrean penuh; mengembalikan false jika layanan berhenti atau antrean macet.
+    bool PushPcmToPlayback(std::vector<int16_t>&& pcm, size_t max_queue = 12);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
     void ResetDecoder();
-    // Tulis PCM mono langsung ke speaker (dipakai radio)
-    void WritePcm(std::vector<int16_t>& pcm);
     void SetModelsList(srmodel_list_t* models_list);
 
 private:
