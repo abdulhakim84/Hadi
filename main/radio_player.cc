@@ -45,6 +45,28 @@ RadioPlayer& RadioPlayer::GetInstance() {
 
 const char* RadioPlayer::DefaultUrl() { return RADIO_DEFAULT_URL; }
 
+// Buat task dengan stack di PSRAM (pola yang sama dengan task wake word di proyek ini).
+// TCB tetap di RAM internal. Stack dan TCB dipakai ulang di pemutaran berikutnya.
+bool RadioPlayer::CreateTaskPsram(TaskSlot& slot, TaskFunction_t fn, const char* name,
+                                  uint32_t stack_bytes, void* arg, UBaseType_t prio) {
+    if (slot.stack == nullptr) {
+        slot.stack = static_cast<StackType_t*>(heap_caps_malloc(stack_bytes, MALLOC_CAP_SPIRAM));
+    }
+    if (slot.tcb == nullptr) {
+        slot.tcb = static_cast<StaticTask_t*>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL));
+    }
+    if (slot.stack == nullptr || slot.tcb == nullptr) return false;
+    return xTaskCreateStatic(fn, name, stack_bytes, arg, prio, slot.stack, slot.tcb) != nullptr;
+}
+
+// Beri waktu idle task membersihkan task lama sebelum stack/TCB statisnya dipakai lagi
+static void WaitSinceEnd(const std::atomic<int64_t>& end_us) {
+    int64_t last = end_us.load();
+    if (last == 0) return;
+    int64_t elapsed_ms = (esp_timer_get_time() - last) / 1000;
+    if (elapsed_ms < 300) vTaskDelay(pdMS_TO_TICKS(300 - elapsed_ms));
+}
+
 bool RadioPlayer::Start(const std::string& url, int minutes) {
     if (minutes < 1) minutes = 1;
     if (minutes > 60) minutes = 60;
@@ -53,14 +75,29 @@ bool RadioPlayer::Start(const std::string& url, int minutes) {
         // Hentikan radio yang sedang jalan, lalu mulai ulang
         stop_ = true;
         for (int i = 0; i < 100 && active_; i++) vTaskDelay(pdMS_TO_TICKS(50));
-        if (active_) return false;
+        if (active_) {
+            last_error_ = "radio sebelumnya belum berhenti";
+            return false;
+        }
     }
     url_ = url.empty() ? RADIO_DEFAULT_URL : url;
     minutes_ = minutes;
     stop_ = false;
     active_ = true;
-    if (xTaskCreate(PlayerTask, "radio", 12288, this, 3, nullptr) != pdPASS) {
+
+    WaitSinceEnd(player_end_us_);
+    // Stack di PSRAM dulu; jika gagal, coba RAM internal dengan stack lebih kecil
+    bool ok = CreateTaskPsram(player_slot_, PlayerTask, "radio", 16384, this, 3);
+    if (!ok) {
+        ok = xTaskCreate(PlayerTask, "radio", 8192, this, 3, nullptr) == pdPASS;
+    }
+    if (!ok) {
         active_ = false;
+        last_error_ = "memori tidak cukup untuk membuat task";
+        ESP_LOGE(TAG, "Task pemutar gagal dibuat. RAM internal bebas %u, blok terbesar %u, PSRAM bebas %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         return false;
     }
     return true;
@@ -73,6 +110,7 @@ void RadioPlayer::Stop() {
 void RadioPlayer::PlayerTask(void* arg) {
     auto* self = static_cast<RadioPlayer*>(arg);
     self->RunPlayer();
+    self->player_end_us_ = esp_timer_get_time();
     self->active_ = false;
     vTaskDelete(nullptr);
 }
@@ -80,6 +118,7 @@ void RadioPlayer::PlayerTask(void* arg) {
 void RadioPlayer::ReaderTask(void* arg) {
     auto* self = static_cast<RadioPlayer*>(arg);
     self->RunReader();
+    self->reader_end_us_ = esp_timer_get_time();
     self->reader_done_ = true;
     vTaskDelete(nullptr);
 }
@@ -245,9 +284,19 @@ void RadioPlayer::RunPlayer() {
     reader_done_ = false;
     headers_ready_ = false;
     content_type_[0] = '\0';
-    if (dec_in == nullptr || pcm_buf == nullptr ||
-        xTaskCreate(ReaderTask, "radio_net", 10240, this, 4, nullptr) != pdPASS) {
-        ESP_LOGE(TAG, "Gagal memulai task jaringan");
+    bool reader_ok = dec_in != nullptr && pcm_buf != nullptr;
+    if (reader_ok) {
+        WaitSinceEnd(reader_end_us_);
+        // Task jaringan (TLS) cukup 8 KB di RAM internal; jika gagal, pakai stack PSRAM
+        reader_ok = xTaskCreate(ReaderTask, "radio_net", 8192, this, 4, nullptr) == pdPASS;
+        if (!reader_ok) {
+            reader_ok = CreateTaskPsram(reader_slot_, ReaderTask, "radio_net", 12288, this, 4);
+        }
+    }
+    if (!reader_ok) {
+        ESP_LOGE(TAG, "Gagal memulai task jaringan. RAM internal bebas %u, blok terbesar %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         reader_done_ = true;
         stop_ = true;
     }

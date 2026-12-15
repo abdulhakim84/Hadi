@@ -255,7 +255,7 @@ AddTool("self.drive_car",
         [](const PropertyList& properties) -> ReturnValue {
             int minutes = properties["minutes"].value<int>();
             if (!RadioPlayer::GetInstance().Start(RadioPlayer::DefaultUrl(), minutes)) {
-                return "Radio gagal dimulai";
+                return std::string("Radio gagal dimulai: ") + RadioPlayer::GetInstance().LastError();
             }
             return "Radio akan diputar selama " + std::to_string(minutes) +
                    " menit setelah percakapan selesai";
