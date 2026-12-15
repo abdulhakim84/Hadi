@@ -222,7 +222,7 @@ void RadioPlayer::RunPlayer() {
     // Mode WiFi performa penuh supaya streaming tidak tersendat oleh penghemat daya
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     auto* oled = dynamic_cast<OledDisplay*>(board.GetDisplay());
-    if (oled) oled->ShowText("Radio", minutes_ * 60 + 60);
+    if (oled) oled->ShowText("Radio");   // satu argumen: cocok dengan oled_display.h versi mana pun
 
     static bool registered = false;
     if (!registered) {
