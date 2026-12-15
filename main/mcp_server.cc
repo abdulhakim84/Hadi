@@ -246,7 +246,8 @@ AddTool("self.drive_car",
         "Putar radio streaming lewat speaker perangkat. Gunakan tool ini jika pengguna meminta "
         "'putar radio', 'nyalakan radio', atau 'dengarkan radio' (boleh dengan lama waktu, misalnya "
         "'putar radio 5 menit'). Radio mulai setelah percakapan selesai, berhenti otomatis setelah "
-        "waktu habis, dan berhenti jika pengguna memanggil kata bangun.\n"
+        "waktu habis, dan berhenti jika pengguna memanggil kata bangun. Jawab sangat singkat karena "
+        "percakapan akan ditutup agar radio bisa mulai.\n"
         "Args:\n"
         "  `minutes`: lama memutar radio dalam menit (1-60, default 5).",
         PropertyList({
@@ -254,9 +255,10 @@ AddTool("self.drive_car",
         }),
         [](const PropertyList& properties) -> ReturnValue {
             int minutes = properties["minutes"].value<int>();
-            if (!RadioPlayer::GetInstance().Start(RadioPlayer::DefaultUrl(), minutes)) {
-                return std::string("Radio gagal dimulai: ") + RadioPlayer::GetInstance().LastError();
-            }
+            if (minutes < 1) minutes = 1;
+            if (minutes > 60) minutes = 60;
+            // Percakapan akan ditutup setelah kamu selesai bicara, lalu radio dimulai saat standby
+            RadioPlayer::GetInstance().Request(minutes);
             return "Radio akan diputar selama " + std::to_string(minutes) +
                    " menit setelah percakapan selesai";
         });
@@ -266,6 +268,7 @@ AddTool("self.drive_car",
         "'matikan radio', 'stop radio', atau 'berhenti memutar radio'.",
         PropertyList(),
         [](const PropertyList& properties) -> ReturnValue {
+            RadioPlayer::GetInstance().CancelRequest();
             RadioPlayer::GetInstance().Stop();
             return "Radio dihentikan";
         });

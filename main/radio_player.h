@@ -26,12 +26,13 @@ public:
     static const char* DefaultUrl();
 
     // --- Kompatibilitas dengan integrasi lama di application.cc / mcp_server.cc ---
-    void Request() { pending_ = true; }
+    // Minta radio diputar setelah percakapan selesai (dimulai oleh StartIfPending saat standby)
+    void Request(int minutes = 5) { pending_minutes_ = minutes; pending_ = true; }
     void CancelRequest() { pending_ = false; }
     bool IsPending() const { return pending_; }
     bool IsPlaying() const { return active_; }
     void StartIfPending() {
-        if (pending_.exchange(false)) Start(DefaultUrl(), 5);
+        if (pending_.exchange(false)) Start(DefaultUrl(), pending_minutes_);
     }
 
 private:
@@ -56,6 +57,7 @@ private:
 
     std::atomic<bool> active_{false};
     std::atomic<bool> pending_{false};
+    std::atomic<int> pending_minutes_{5};
     std::atomic<bool> stop_{false};
     std::atomic<bool> reader_done_{true};
     std::atomic<bool> headers_ready_{false};
