@@ -1,7 +1,8 @@
 #include "application.h"
 #include "ota_upload.h"
-#include "weather.h"
+#include "radio_player.h"
 #include <esp_sntp.h>
+#include <esp_netif.h>
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -16,7 +17,6 @@
 #include "websocket_protocol.h"
 #include "web_server.h"
 #include "ble_receiver.h"
-#include "radio_player.h"
 
 #include <driver/gpio.h>
 #include "freertos/FreeRTOS.h"
@@ -366,7 +366,18 @@ void Application::Initialize() {
                     esp_sntp_setservername(1, "time.google.com");
                     esp_sntp_init();
                 }
-                Weather::GetInstance().Start();
+                // Tampilkan IP perangkat beberapa detik (untuk membuka halaman web pengaturan)
+                {
+                    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+                    esp_netif_ip_info_t ip_info;
+                    auto* oled_ip = dynamic_cast<OledDisplay*>(Board::GetInstance().GetDisplay());
+                    if (netif && oled_ip && esp_netif_get_ip_info(netif, &ip_info) == ESP_OK &&
+                        ip_info.ip.addr != 0) {
+                        char ip_text[40];
+                        snprintf(ip_text, sizeof(ip_text), "Web: " IPSTR, IP2STR(&ip_info.ip));
+                        oled_ip->ShowText(ip_text, 8);
+                    }
+                }
                 // Web OTA lokal: aktif setelah terhubung ke WiFi (bukan di mode AP konfigurasi,
                 // karena port 80 dipakai server konfigurasi WiFi)
                 WebServer::GetInstance().Start();
@@ -819,7 +830,7 @@ void Application::InitializeProtocol() {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (RadioPlayer::GetInstance().IsPending()) {
-                            // Tutup percakapan; radio mulai saat Idle
+                            // Tutup percakapan; radio mulai saat perangkat standby (Idle)
                             protocol_->CloseAudioChannel();
                             SetDeviceState(kDeviceStateIdle);
                         } else if (listening_mode_ == kListeningModeManualStop) {
@@ -1302,26 +1313,6 @@ ListeningMode Application::GetDefaultListeningMode() const {
     return aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime;
 }
 
-void Application::AskRadioContinue() {
-    if (!protocol_ || GetDeviceState() != kDeviceStateIdle ||
-        !SetDeviceState(kDeviceStateConnecting)) {
-        return;
-    }
-    Schedule([this]() {
-        if (GetDeviceState() != kDeviceStateConnecting) {
-            return;
-        }
-        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
-        if (!protocol_->IsAudioChannelOpened() && !protocol_->OpenAudioChannel()) {
-            SetDeviceState(kDeviceStateIdle);
-            return;
-        }
-        // Teks ini dikirim ke server sebagai pemicu agar AI bertanya
-        protocol_->SendWakeWordDetected("radio habis, tanya lanjut atau selesai");
-        SetListeningMode(GetDefaultListeningMode());
-    });
-}
-
 void Application::Reboot() {
     ESP_LOGI(TAG, "Rebooting...");
     // Disconnect the audio channel
@@ -1426,7 +1417,7 @@ bool Application::CanEnterSleepMode() {
     }
 
     if (RadioPlayer::GetInstance().IsPlaying()) {
-        return false;
+        return false;   // jangan masuk mode tidur saat radio diputar
     }
 
     if (!audio_service_.IsIdle()) {

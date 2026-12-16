@@ -36,7 +36,6 @@ set(SOURCES "audio/audio_codec.cc"
             "assets.cc"
             "main.cc"
             "web_server.cc"
-            "weather.cc"
             "radio_player.cc"
             "ble_receiver.cc"
             )

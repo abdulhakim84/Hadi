@@ -1,6 +1,5 @@
 #include "web_server.h"
 #include "ota_upload.h"
-#include "weather.h"
 #include "board.h"
 #include "oled_display.h"
 #include "settings.h"
@@ -48,12 +47,6 @@ progress{width:100%;height:20px}
 <p>Ekspresi wajah:</p>
 <div class="chips" id="faceBox"></div>
 <p id="fs"></p>
-<hr>
-<h2>Lokasi Cuaca</h2>
-<p id="loc">Memuat...</p>
-<input type="text" id="city" placeholder="Nama kota, mis. Bandung">
-<button onclick="setCity()">Simpan Lokasi</button>
-<p id="ls"></p>
 <script>
 function up(){
   var f=document.getElementById('f').files[0];
@@ -65,28 +58,6 @@ function up(){
   x.onerror=function(){s.textContent='Koneksi terputus (jika 100% mungkin sudah restart, cek perangkat).';};
   x.send(f);
 }
-function showLoc(){
-  fetch('/weather').then(function(r){return r.json();}).then(function(d){
-    var t=d.valid?(d.temp+' C '+d.desc):'belum ada data';
-    document.getElementById('loc').textContent='Lokasi: '+d.name+' ('+t+')';
-  }).catch(function(){document.getElementById('loc').textContent='Gagal memuat lokasi';});
-}
-function poll(n){
-  setTimeout(function(){
-    fetch('/weather').then(function(r){return r.json();}).then(function(d){
-      if(d.busy&&n<12){poll(n+1);return;}
-      document.getElementById('ls').textContent=d.error?d.error:'Lokasi disimpan: '+d.name;
-      showLoc();
-    });
-  },1500);
-}
-function setCity(){
-  var c=document.getElementById('city').value.trim();
-  if(!c){alert('Isi nama kota dulu');return;}
-  document.getElementById('ls').textContent='Mencari lokasi...';
-  fetch('/weather',{method:'POST',body:JSON.stringify({city:c})}).then(function(){poll(0);});
-}
-showLoc();
 var DESK=[['Jam & Tanggal',1],['Wajah Terus',0]];
 var FACES=[['Otomatis','auto'],['Senang','happy'],['Sedih','sad'],['Marah','angry'],['Ngantuk','sleepy'],['Lucu','funny']];
 function mk(boxId,items,key){
@@ -238,46 +209,6 @@ static esp_err_t face_post_handler(httpd_req_t* req) {
     return ESP_OK;
 }
 
-static esp_err_t weather_get_handler(httpd_req_t* req) {
-    if (!CheckAuth(req)) return ESP_OK;
-    std::string json = Weather::GetInstance().StatusJson();
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, json.c_str(), json.size());
-}
-
-// Terima {"city":"Bandung"}; pencarian dilakukan di task cuaca (tidak memblokir server)
-static esp_err_t weather_post_handler(httpd_req_t* req) {
-    if (!CheckAuth(req)) return ESP_OK;
-    if (req->content_len == 0 || req->content_len > 256) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Data tidak valid");
-        return ESP_FAIL;
-    }
-    char buf[260];
-    size_t got = 0;
-    while (got < req->content_len) {
-        int n = httpd_req_recv(req, buf + got, req->content_len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
-        if (n <= 0) {
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Gagal membaca data");
-            return ESP_FAIL;
-        }
-        got += n;
-    }
-    buf[got] = '\0';
-
-    cJSON* root = cJSON_Parse(buf);
-    cJSON* city = root ? cJSON_GetObjectItem(root, "city") : nullptr;
-    if (!cJSON_IsString(city) || strlen(city->valuestring) == 0 || strlen(city->valuestring) > 60) {
-        if (root) cJSON_Delete(root);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Nama kota tidak valid");
-        return ESP_FAIL;
-    }
-    Weather::GetInstance().RequestCity(city->valuestring);
-    cJSON_Delete(root);
-    httpd_resp_sendstr(req, "OK");
-    return ESP_OK;
-}
-
 static esp_err_t ota_update_post_handler(httpd_req_t* req) {
     if (!CheckAuth(req)) return ESP_OK;
     return WifiOtaUploadHandler(req);  // handler bersama dari component esp-wifi-connect
@@ -294,6 +225,7 @@ void WebServer::Start() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 8192;
     config.max_uri_handlers = 12;
+    config.max_open_sockets = 4;   // hemat RAM internal (bawaan 7)
     config.recv_wait_timeout = 30;  // upload file besar butuh timeout lebih longgar
     config.lru_purge_enable = true;
 
@@ -307,10 +239,6 @@ void WebServer::Start() {
     httpd_uri_t ota_uri = {.uri = "/update", .method = HTTP_POST, .handler = ota_update_post_handler, .user_ctx = NULL};
     httpd_register_uri_handler(server_, &index_uri);
     httpd_register_uri_handler(server_, &ota_uri);
-    httpd_uri_t weather_get_uri = {.uri = "/weather", .method = HTTP_GET, .handler = weather_get_handler, .user_ctx = NULL};
-    httpd_uri_t weather_post_uri = {.uri = "/weather", .method = HTTP_POST, .handler = weather_post_handler, .user_ctx = NULL};
-    httpd_register_uri_handler(server_, &weather_get_uri);
-    httpd_register_uri_handler(server_, &weather_post_uri);
     httpd_uri_t face_get_uri = {.uri = "/face", .method = HTTP_GET, .handler = face_get_handler, .user_ctx = NULL};
     httpd_uri_t face_post_uri = {.uri = "/face", .method = HTTP_POST, .handler = face_post_handler, .user_ctx = NULL};
     httpd_register_uri_handler(server_, &face_get_uri);
