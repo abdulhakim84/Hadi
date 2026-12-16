@@ -110,7 +110,7 @@ public:
     void PlaySong(const std::string& song_name);
     
     void Reboot();
-    // Setelah 5 menit radio: AI menanyakan lanjut atau selesai
+    // Setelah radio selesai (waktu habis): AI menanyakan lanjut atau selesai
     void AskRadioContinue();
     void WakeWordInvoke(const std::string& wake_word);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");

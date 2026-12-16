@@ -1313,6 +1313,26 @@ ListeningMode Application::GetDefaultListeningMode() const {
     return aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime;
 }
 
+void Application::AskRadioContinue() {
+    if (!protocol_ || GetDeviceState() != kDeviceStateIdle ||
+        !SetDeviceState(kDeviceStateConnecting)) {
+        return;
+    }
+    Schedule([this]() {
+        if (GetDeviceState() != kDeviceStateConnecting) {
+            return;
+        }
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+        if (!protocol_->IsAudioChannelOpened() && !protocol_->OpenAudioChannel()) {
+            SetDeviceState(kDeviceStateIdle);
+            return;
+        }
+        // Teks ini dikirim ke server sebagai pemicu agar AI bertanya
+        protocol_->SendWakeWordDetected("radio habis, tanya lanjut atau selesai");
+        SetListeningMode(GetDefaultListeningMode());
+    });
+}
+
 void Application::Reboot() {
     ESP_LOGI(TAG, "Rebooting...");
     // Disconnect the audio channel

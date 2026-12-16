@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "application.h"
+#include "assets/lang_config.h"
 #include "board.h"
 #include "oled_display.h"
 
@@ -233,6 +234,9 @@ void RadioPlayer::RunPlayer() {
     auto* codec = board.GetAudioCodec();
     const int out_rate = codec->output_sample_rate();
 
+    bool timed_out = false;   // waktu putar habis (normal): tanyakan lanjut atau selesai
+    bool failed = false;      // gagal memutar: beri tahu pengguna
+
     // 1) Tunggu percakapan selesai dan suara AI habis (agar tidak bercampur)
     int waited = 0;
     while (!stop_ && (app.GetDeviceState() != kDeviceStateIdle || !audio.IsPlaybackIdle())) {
@@ -254,6 +258,10 @@ void RadioPlayer::RunPlayer() {
     }
     if (stream_buf_ == nullptr) {
         ESP_LOGE(TAG, "Memori buffer tidak cukup");
+        app.Schedule([]() {
+            Application::GetInstance().Alert(Lang::Strings::ERROR, "Radio gagal diputar", "cancel",
+                                             Lang::Sounds::OGG_EXCLAMATION);
+        });
         return;
     }
     ESP_LOGI(TAG, "Buffer stream %u KB", (unsigned)(buf_size / 1024));
@@ -298,6 +306,7 @@ void RadioPlayer::RunPlayer() {
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         reader_done_ = true;
+        failed = true;
         stop_ = true;
     }
 
@@ -316,6 +325,7 @@ void RadioPlayer::RunPlayer() {
         have = xStreamBufferReceive(stream_buf_, dec_in, 2048, 0);
         if (have == 0) {
             ESP_LOGW(TAG, "Tidak ada data dari stream");
+            failed = true;
             stop_ = true;
         }
     }
@@ -328,6 +338,7 @@ void RadioPlayer::RunPlayer() {
         cfg.dec_type = type;
         if (esp_audio_simple_dec_open(&cfg, &decoder) != ESP_AUDIO_ERR_OK) {
             ESP_LOGE(TAG, "Gagal membuka dekoder");
+            failed = true;
             stop_ = true;
         }
     }
@@ -350,6 +361,7 @@ void RadioPlayer::RunPlayer() {
         }
         if (playing && esp_timer_get_time() >= deadline_us) {
             ESP_LOGI(TAG, "Waktu habis, radio berhenti");
+            timed_out = true;
             break;
         }
 
@@ -366,9 +378,13 @@ void RadioPlayer::RunPlayer() {
         if (got > 0) {
             last_data_us = esp_timer_get_time();
         } else if (have == 0) {
-            if (reader_done_ && xStreamBufferBytesAvailable(stream_buf_) == 0) break;
+            if (reader_done_ && xStreamBufferBytesAvailable(stream_buf_) == 0) {
+                failed = true;   // stream berakhir sebelum waktunya
+                break;
+            }
             if ((esp_timer_get_time() - last_data_us) / 1000 > RADIO_STALL_MS) {
                 ESP_LOGW(TAG, "Stream macet, radio berhenti");
+                failed = true;
                 break;
             }
             continue;
@@ -387,7 +403,7 @@ void RadioPlayer::RunPlayer() {
             if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
                 uint32_t need = out.needed_size > pcm_cap ? out.needed_size : pcm_cap * 2;
                 uint8_t* bigger = (uint8_t*)realloc(pcm_buf, need);
-                if (bigger == nullptr) { stop_ = true; break; }
+                if (bigger == nullptr) { failed = true; stop_ = true; break; }
                 pcm_buf = bigger;
                 pcm_cap = need;
                 continue;
@@ -456,6 +472,7 @@ void RadioPlayer::RunPlayer() {
                 if (!audio.PushPcmToPlayback(std::move(to_play))) {
                     if (++push_failures >= 5) {
                         ESP_LOGW(TAG, "Antrean suara macet, radio berhenti");
+                        failed = true;
                         stop_ = true;
                     }
                 } else {
@@ -501,4 +518,15 @@ void RadioPlayer::RunPlayer() {
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
     if (oled) oled->HideText();
     ESP_LOGI(TAG, "Radio selesai");
+
+    // Dijalankan terakhir, setelah semua memori radio dilepas
+    if (timed_out) {
+        // Radio selesai karena waktunya habis: AI menanyakan lanjut atau selesai
+        app.Schedule([]() { Application::GetInstance().AskRadioContinue(); });
+    } else if (failed) {
+        app.Schedule([]() {
+            Application::GetInstance().Alert(Lang::Strings::ERROR, "Radio gagal diputar", "cancel",
+                                             Lang::Sounds::OGG_EXCLAMATION);
+        });
+    }
 }
