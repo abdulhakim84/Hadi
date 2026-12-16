@@ -8,7 +8,6 @@
 #include <esp_err.h>
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
-#include "weather.h"
 #include "settings.h"
 
 // Layar meja muncul beberapa detik setelah kembali standby (agar wajah sempat selesai)
@@ -23,7 +22,7 @@ static bool ParseEmotion(const char* name, Emotion& out);  // didefinisikan di b
 // PENGATURAN UKURAN DAN POSISI MATA & MULUT
 // =================================================================
 #define EYE_WIDTH       28   // Lebar mata
-#define EYE_HEIGHT      20   // Tinggi mata
+#define EYE_HEIGHT      16   // Tinggi mata
 #define EYE_RADIUS       7   // Kehalusan sudut mata (kotak membulat)
 #define EYE_OFFSET_X    24   // Jarak mata dari titik tengah layar
 #define BROW_Y         -13   // Posisi alis dari titik tengah layar (marah/sedih)
@@ -152,7 +151,7 @@ void OledDisplay::SetupUI() {
 
     lv_obj_align(left_eye_, LV_ALIGN_CENTER, -EYE_OFFSET_X, -2);
     lv_obj_align(right_eye_, LV_ALIGN_CENTER, EYE_OFFSET_X, -2);
-    lv_obj_align(mouth_, LV_ALIGN_CENTER, 0, 14);
+    lv_obj_align(mouth_, LV_ALIGN_CENTER, 0, 12);
 
     // --- Objek tambahan untuk emosi ---
     // Alis (dipakai untuk marah & sedih)
@@ -430,7 +429,6 @@ void OledDisplay::ShowDesk() {
     lv_obj_add_flag(right_brow_, LV_OBJ_FLAG_HIDDEN);
     desk_visible_ = true;
     desk_key_ = -2;
-    desk_weather_ver_ = 0xFFFFFFFF;
     desk_page_ = 0;
     desk_page_at_ = lv_tick_get();
     if (desk_canvas_) lv_obj_remove_flag(desk_canvas_, LV_OBJ_FLAG_HIDDEN);
@@ -452,7 +450,6 @@ void OledDisplay::RedrawDesk() {
 
     char time_buf[12];
     char date_buf[24];
-    char weather_buf[32] = "";
     if (valid) {
         snprintf(time_buf, sizeof(time_buf), "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
         static const char* kDays[] = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
@@ -461,10 +458,6 @@ void OledDisplay::RedrawDesk() {
     } else {
         snprintf(time_buf, sizeof(time_buf), "--:--:--");
         date_buf[0] = '\0';
-    }
-    auto& w = Weather::GetInstance();
-    if (w.IsValid()) {
-        snprintf(weather_buf, sizeof(weather_buf), "%d@C %s", w.TemperatureC(), w.Description());
     }
 
     lv_canvas_fill_bg(desk_canvas_, lv_color_black(), LV_OPA_COVER);
@@ -505,21 +498,20 @@ void OledDisplay::UpdateDesk() {
     }
 
     int64_t key = static_cast<int64_t>(time(nullptr));
-    uint32_t wv = Weather::GetInstance().Version();
-    if (key == desk_key_ && wv == desk_weather_ver_) return;
+    if (key == desk_key_) return;
     desk_key_ = key;
-    desk_weather_ver_ = wv;
     RedrawDesk();
 }
 
 // Tampilkan teks (mis. "Updating...") menggantikan wajah sampai HideText().
-void OledDisplay::ShowText(const char* text) {
+void OledDisplay::ShowText(const char* text, int seconds) {
     DisplayLockGuard lock(this);
     if (clock_label_ == nullptr) return;
 
     text_mode_ = true;
     clock_active_ = true;
-    clock_until_ = lv_tick_get() + 10u * 60u * 1000u;
+    if (seconds < 1) seconds = 1;
+    clock_until_ = lv_tick_get() + static_cast<uint32_t>(seconds) * 1000u;
     HideDeskLabelsForOverlay();
 
     lv_obj_add_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
@@ -528,6 +520,7 @@ void OledDisplay::ShowText(const char* text) {
     lv_obj_add_flag(mouth_arc_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(left_brow_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(right_brow_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_text_align(clock_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(clock_label_, text);
     lv_obj_align(clock_label_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_remove_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
@@ -600,7 +593,7 @@ void OledDisplay::IdleBehavior(int base_eye_height) {
     
     // Mulut diam (bisa senyum tipis atau garis kecil lurus)
     lv_obj_set_size(mouth_, 8, 2);
-    lv_obj_align(mouth_, LV_ALIGN_CENTER, idle_move_offset_x_, 16 + idle_move_offset_y_);
+    lv_obj_align(mouth_, LV_ALIGN_CENTER, idle_move_offset_x_, 12 + idle_move_offset_y_);
 }
 
 
@@ -662,7 +655,7 @@ void OledDisplay::SpeakingBehavior(int eye_height) {
     // Posisi mata dan mulut dengan tambahan offset pergerakan agar tampak hidup
     lv_obj_align(left_eye_, LV_ALIGN_CENTER, -EYE_OFFSET_X + speak_move_offset_x_, -2 + speak_move_offset_y_);
     lv_obj_align(right_eye_, LV_ALIGN_CENTER, EYE_OFFSET_X + speak_move_offset_x_, -2 + speak_move_offset_y_);
-    lv_obj_align(mouth_, LV_ALIGN_CENTER, speak_move_offset_x_, 16);
+    lv_obj_align(mouth_, LV_ALIGN_CENTER, speak_move_offset_x_, 12);
 }
 
 
@@ -689,7 +682,7 @@ void OledDisplay::ApplyEmotion(int eye_height) {
             shape(10, 5, 0);
             arc = true;
             lv_arc_set_bg_angles(mouth_arc_, 30, 150);       // senyum
-            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 7);
+            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 3);
             break;
         case Emotion::Sad:
             shape(14, EYE_RADIUS, 2);
@@ -698,7 +691,7 @@ void OledDisplay::ApplyEmotion(int eye_height) {
             rp = kBrowDown;
             arc = true;
             lv_arc_set_bg_angles(mouth_arc_, 210, 330);      // cemberut
-            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 24);
+            lv_obj_align(mouth_arc_, LV_ALIGN_CENTER, 0, 20);
             break;
         case Emotion::Angry:
             shape(12, 3, 0);

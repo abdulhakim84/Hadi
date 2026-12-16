@@ -57,7 +57,6 @@ private:
     bool desk_visible_ = false;
     uint32_t desk_show_at_ = 0;
     int64_t desk_key_ = -2;         // detik terakhir yang digambar
-    uint32_t desk_weather_ver_ = 0xFFFFFFFF;
     int desk_page_ = 0;
     uint32_t desk_page_at_ = 0;
     void UpdateDesk();
@@ -110,7 +109,7 @@ public:
     // Tampilkan jam selama beberapa detik, lalu kembali ke wajah.
     void ShowClock(int seconds);
     // Tampilkan teks di tengah layar (menggantikan wajah) sampai HideText() dipanggil.
-    void ShowText(const char* text);
+    void ShowText(const char* text, int seconds = 600);
     // Layar meja: true saat standby (jam+tanggal+cuaca), false saat wajah dibutuhkan.
     void SetDeskScreen(bool on);
     void HideText();
