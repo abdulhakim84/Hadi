@@ -332,6 +332,9 @@ void RadioPlayer::RunPlayer() {
         }
     }
 
+    std::vector<int16_t> mono, rs;           // dipakai ulang tiap frame (tanpa alokasi baru)
+    mono.reserve(4096);
+    rs.reserve(4096);
     std::vector<int16_t> chunk;
     const size_t chunk_target = (size_t)out_rate * RADIO_CHUNK_MS / 1000;
     chunk.reserve(chunk_target + 2048);
@@ -405,7 +408,7 @@ void RadioPlayer::RunPlayer() {
             const int ch = info.channel;
             const int16_t* src = (const int16_t*)pcm_buf;
             size_t frames = out.decoded_size / sizeof(int16_t) / ch;
-            std::vector<int16_t> mono(frames);
+            mono.resize(frames);
             for (size_t i = 0; i < frames; i++) {
                 int32_t sum = 0;
                 for (int c = 0; c < ch; c++) sum += src[i * ch + c];
@@ -432,12 +435,12 @@ void RadioPlayer::RunPlayer() {
                 if (resampler == nullptr) continue;
                 uint32_t max_out = 0;
                 esp_ae_rate_cvt_get_max_out_sample_num(resampler, mono.size(), &max_out);
-                std::vector<int16_t> rs(max_out);
+                rs.resize(max_out);
                 uint32_t actual = max_out;
                 esp_ae_rate_cvt_process(resampler, (esp_ae_sample_t)mono.data(), mono.size(),
                                         (esp_ae_sample_t)rs.data(), &actual);
                 rs.resize(actual);
-                mono = std::move(rs);
+                mono.swap(rs);
             }
 
             chunk.insert(chunk.end(), mono.begin(), mono.end());
@@ -470,15 +473,31 @@ void RadioPlayer::RunPlayer() {
 
     // 7) Bersih-bersih
     stop_ = true;
-    for (int i = 0; i < 60 && !reader_done_; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    ESP_LOGI(TAG, "Menghentikan radio. RAM internal bebas %u (terendah %u), PSRAM bebas %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     if (decoder) esp_audio_simple_dec_close(decoder);
     if (resampler) esp_ae_rate_cvt_close(resampler);
+    decoder = nullptr;
+    resampler = nullptr;
     free(dec_in);
     free(pcm_buf);
+    dec_in = nullptr;
+    pcm_buf = nullptr;
+    mono = std::vector<int16_t>();
+    rs = std::vector<int16_t>();
+    chunk = std::vector<int16_t>();
+
+    // Tunggu task jaringan benar-benar selesai (maks 10 detik) sebelum buffer dibuang.
+    // Jika belum selesai, buffer dibiarkan (bocor) daripada dibuang saat masih dipakai.
+    for (int i = 0; i < 200 && !reader_done_; i++) vTaskDelay(pdMS_TO_TICKS(50));
     if (reader_done_ && stream_buf_) {
         vStreamBufferDeleteWithCaps(stream_buf_);
+        stream_buf_ = nullptr;
+    } else if (!reader_done_) {
+        ESP_LOGW(TAG, "Task jaringan belum selesai; buffer tidak dibuang");
     }
-    stream_buf_ = nullptr;
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
     if (oled) oled->HideText();
     ESP_LOGI(TAG, "Radio selesai");

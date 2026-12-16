@@ -10,6 +10,7 @@
 #include <esp_ota_ops.h>
 #include <esp_app_format.h>
 #include <esp_system.h>
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -35,7 +36,7 @@ body{font-family:sans-serif;max-width:420px;margin:24px auto;padding:0 16px}
 progress{width:100%;height:20px}
 </style></head><body>
 <h2>Update Firmware</h2>
-<p>Versi saat ini: <b>%VERSION%</b><br>Partisi aktif: <b>%PARTITION%</b></p>
+<p>Versi saat ini: <b>%VERSION%</b><br>Partisi aktif: <b>%PARTITION%</b><br>Build: <b>%BUILD%</b><br>Restart terakhir: <b>%RESET%</b><br>RAM internal: <b>%HEAP%</b></p>
 <input type="file" id="f" accept=".bin">
 <button onclick="up()">Upload &amp; Update</button>
 <progress id="p" value="0" max="100"></progress>
@@ -142,6 +143,29 @@ static esp_err_t index_get_handler(httpd_req_t* req) {
     };
     replace("%VERSION%", app->version);
     replace("%PARTITION%", running ? running->label : "?");
+    replace("%BUILD%", std::string(app->date) + " " + app->time);
+    {
+        const char* reason = "tidak diketahui";
+        switch (esp_reset_reason()) {
+            case ESP_RST_POWERON:   reason = "dinyalakan (power on)"; break;
+            case ESP_RST_SW:        reason = "restart software (esp_restart / OTA)"; break;
+            case ESP_RST_PANIC:     reason = "CRASH (panic)"; break;
+            case ESP_RST_INT_WDT:   reason = "CRASH (watchdog interrupt)"; break;
+            case ESP_RST_TASK_WDT:  reason = "CRASH (watchdog task)"; break;
+            case ESP_RST_WDT:       reason = "CRASH (watchdog)"; break;
+            case ESP_RST_BROWNOUT:  reason = "BROWNOUT (daya kurang)"; break;
+            case ESP_RST_DEEPSLEEP: reason = "bangun dari deep sleep"; break;
+            case ESP_RST_EXT:       reason = "reset tombol/pin"; break;
+            default: break;
+        }
+        replace("%RESET%", reason);
+        char heap[96];
+        snprintf(heap, sizeof(heap), "bebas %u KB, terendah %u KB, blok terbesar %u KB",
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+        replace("%HEAP%", heap);
+    }
 
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, html.c_str(), html.size());
